@@ -57,7 +57,10 @@ The **Buddha of Automated Communication** for **Google Chat** — connects Antig
   - `manage_chat_watcher(action="start"|"stop"|"status"|"run_once"|"check_new"|"reset_cursor", poll_interval_seconds=15.0)`.
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
+<!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`roshi.chat.local`)
 
 - Canonical local hostname: `roshi.chat.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
+- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`http://127.0.0.1:8785` / `roshi.board.local`, plus Git-backed sync boards).
+- First-class support across **Hermes**, **OpenClaw**, **goose**, **Cline**, **Continue**, **VS Code / GitHub Copilot**, **Antigravity**, **Codex**, and **Claude Code**.
 - Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.

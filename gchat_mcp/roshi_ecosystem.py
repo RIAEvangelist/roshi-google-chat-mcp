@@ -63,6 +63,38 @@ def is_model_manager_running() -> bool:
     return bool(isinstance(res, dict) and res.get("status") == "ok")
 
 
+def is_agent_board_running() -> bool:
+    res = _http_json("GET", f"{AGENT_BOARD_URL}/api/health", timeout=0.45)
+    return bool(isinstance(res, dict) and (res.get("status") == "ok" or res.get("ok") is True))
+
+
+def publish_agent_board_event(
+    *,
+    subject: str,
+    body: str,
+    topic: str = "ecosystem.event",
+    channel_name: str = "announcements",
+    priority: str = "normal",
+) -> dict[str, Any]:
+    """Publish a cross-AI/cross-project/cross-machine event to Roshi's Agent Board when running."""
+    if not is_agent_board_running():
+        return {"published": False, "agent_board_online": False, "opted_out_ok": True}
+    res = _http_json(
+        "POST",
+        f"{AGENT_BOARD_URL}/api/messages",
+        payload={
+            "scope": "channel",
+            "channel_name": channel_name,
+            "topic": topic,
+            "priority": priority,
+            "subject": subject,
+            "body": body,
+        },
+        timeout=1.2,
+    )
+    return {"published": bool(res), "agent_board_online": True, "url": AGENT_BOARD_URL, "local_hostname": "roshi.board.local"}
+
+
 def is_sibling_installed(plugin_name: str) -> bool:
     return (Path.home() / ".gemini" / "config" / "plugins" / plugin_name).exists()
 
@@ -155,10 +187,22 @@ def ecosystem_status(
         avatar_preset=avatar_preset,
         health_url=health_url,
     )
+    ab_up = is_agent_board_running()
     out: dict[str, Any] = {
         "local_hostname": local_hostname,
         "localhost_alias": sm["localhost_alias"],
         "server_manager": sm,
+        "agent_board": {
+            "online": ab_up,
+            "installed": ab_up or is_sibling_installed("roshi-agent-board-mcp"),
+            "url": AGENT_BOARD_URL,
+            "local_hostname": "roshi.board.local",
+            "recommendation": (
+                ""
+                if ab_up
+                else "Optional: install/start roshi-agent-board-mcp (roshi.board.local) for cross-AI, cross-project, and Git-synced cross-machine/team messaging & handoffs."
+            ),
+        },
     }
     if uses_local_models:
         mm_up = is_model_manager_running()

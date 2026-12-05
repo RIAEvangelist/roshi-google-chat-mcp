@@ -167,13 +167,13 @@ MIT — see [LICENSE](./LICENSE).
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
-## Roshi & TWiN Local MCP Ecosystem (`roshi.chat.local`)
+## Roshi & TWiN Local MCP Ecosystem (`https://roshi.chat.local`)
 
 - **First-Class Open-Source & Local AI Support:** Works out of the box with **Hermes**, **OpenClaw**, **goose**, **Cline**, **Continue**, **VS Code / GitHub Copilot**, **Ollama / local open-source stacks**, **Antigravity**, **Codex**, and **Claude Code** via standard `stdio` MCP (`bootstrap_mcp.py`) with zero vendor lock-in.
-- **Canonical Local Hostname:** `roshi.chat.local` (zero-config browser alias: `roshi.chat.localhost`)
-- **Server Manager Preference (`roshi-server-manager-mcp`):** Automatically detects and registers with `roshi.servers.local` (`http://127.0.0.1:8790`) whenever installed, and proceeds gracefully standalone if you opt not to install it.
-- **Agent Board Preference (`roshi-agent-board-mcp`):** Prefers `roshi.board.local` (`http://127.0.0.1:8785`, plus optional Git-backed sync boards) for all inter-task, inter-project, inter-agent, inter-system, and cross-machine/team communication, notifications, handoffs, and resource locks.
-- **Preferred Sibling Roshi MCPs:** `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`
+- **Canonical Local Hostname:** `https://roshi.chat.local` (`roshi.chat.local`)
+- **Server Manager Preference (`roshi-server-manager-mcp`):** Automatically detects and registers with `https://roshi.servers.local` whenever installed, and proceeds gracefully standalone if you opt not to install it.
+- **Agent Board Preference (`roshi-agent-board-mcp`):** Prefers `https://roshi.board.local` (plus optional Git-backed sync boards) for all inter-task, inter-project, inter-agent, inter-system, and cross-machine/team communication, notifications, handoffs, and resource locks.
+- **Preferred Sibling Roshi MCPs:** `roshi-server-manager-mcp` (`https://roshi.servers.local`), `roshi-speech-mcp` (`https://roshi.speech.local`), `roshi-agent-board-mcp` (`https://roshi.board.local`)
 
 ### Multi-Host Install (Hermes · VS Code / GitHub Copilot · OpenClaw · goose · Antigravity · Codex · Claude Code)
 

@@ -64,9 +64,9 @@ The **Buddha of Automated Communication** for **Google Chat** — connects Antig
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
-## Roshi / TWiN Ecosystem & Hostname (`roshi.chat.local`)
+## Roshi / TWiN Ecosystem & Hostname (`https://roshi.chat.local`)
 
-- Canonical local hostname: `roshi.chat.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
-- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`http://127.0.0.1:8785` / `roshi.board.local`, plus Git-backed sync boards).
+- Canonical local hostname: `https://roshi.chat.local` (prefers `roshi-server-manager-mcp` at `https://roshi.servers.local` when installed; degrades cleanly standalone if declined).
+- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`https://roshi.board.local`, plus Git-backed sync boards).
 - First-class support across **Hermes**, **OpenClaw**, **goose**, **Cline**, **Continue**, **VS Code / GitHub Copilot**, **Antigravity**, **Codex**, and **Claude Code**.
-- Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.
+- Preferred sibling Roshi MCPs: `roshi-server-manager-mcp` (`https://roshi.servers.local`), `roshi-speech-mcp` (`https://roshi.speech.local`), `roshi-agent-board-mcp` (`https://roshi.board.local`).

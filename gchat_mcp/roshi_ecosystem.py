@@ -1,8 +1,12 @@
 """Zero-dependency Roshi / TWiN ecosystem discovery & Server/Model Manager integration.
 
 Behavior:
-  - Automatically detects if `roshi-server-manager-mcp` (http://127.0.0.1:8790) is running and
-    self-registers this MCP's service, port, and canonical `roshi.<service>.local` hostname.
+  - Automatically detects if `roshi-server-manager-mcp` (https://roshi.servers.local) is running and
+    self-registers this MCP's service, port, and canonical `https://roshi.<service>.local` hostname.
+  - Bypasses system/env HTTP proxies for local `.local` / loopback calls and trusts Roshi's local CA
+    certificate (`~/.roshi-server-manager-mcp/certs/roshi-local-ca.crt`) when present.
+  - Silently falls back to internal loopback ONLY when HTTPS `.local` hostname resolution or TLS
+    fails on a machine without Server Manager HTTPS routing configured.
   - If the user opts NOT to install `roshi-server-manager-mcp` (or `roshi-model-manager-mcp` /
     sibling Roshi MCPs), degrades gracefully with zero errors and continues standalone.
   - The moment `roshi-server-manager-mcp` becomes available later, subsequent startups or doctor
@@ -13,43 +17,124 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-SERVER_MANAGER_URL = os.environ.get("ROSHI_SERVER_MANAGER_URL", "http://127.0.0.1:8790").rstrip("/")
-MODEL_MANAGER_URL = os.environ.get("ROSHI_MODEL_MANAGER_URL", "http://127.0.0.1:8780").rstrip("/")
-SPEECH_DAEMON_URL = os.environ.get("ROSHI_SPEECH_DAEMON_URL", "http://127.0.0.1:8765").rstrip("/")
-AGENT_BOARD_URL = os.environ.get("ROSHI_AGENT_BOARD_URL", "http://127.0.0.1:8785").rstrip("/")
-
-# Always bypass system/env HTTP proxies for local loopback communication
-_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+SERVER_MANAGER_URL = os.environ.get("ROSHI_SERVER_MANAGER_URL", "https://roshi.servers.local").rstrip("/")
+MODEL_MANAGER_URL = os.environ.get("ROSHI_MODEL_MANAGER_URL", "https://roshi.models.local").rstrip("/")
+SPEECH_DAEMON_URL = os.environ.get("ROSHI_SPEECH_DAEMON_URL", "https://roshi.speech.local").rstrip("/")
+AGENT_BOARD_URL = os.environ.get("ROSHI_AGENT_BOARD_URL", "https://roshi.board.local").rstrip("/")
 
 CANONICAL_HOSTNAMES: dict[str, str] = {
     "roshi-server-manager-mcp": "roshi.servers.local",
     "roshi-model-manager-mcp": "roshi.models.local",
     "roshi-agent-board-mcp": "roshi.board.local",
     "roshi-speech-mcp": "roshi.speech.local",
+    "roshi-environment-mcp": "roshi.env.local",
     "roshi-recorder-mcp": "roshi.recorder.local",
     "roshi-signal-mcp": "roshi.signal.local",
     "roshi-google-chat-mcp": "roshi.chat.local",
     "roshi-google-messages-mcp": "roshi.messages.local",
     "roshi-transcription-mcp": "roshi.transcription.local",
+    "roshi-one-legal-mcp": "roshi.onelegal.local",
 }
+
+_LOCAL_CA_CERT = Path.home() / ".roshi-server-manager-mcp" / "certs" / "roshi-local-ca.crt"
+_LOOPBACK_HOST = "127.0.0.1"
+_INTERNAL_FALLBACK_PORTS: dict[str, int] = {
+    "roshi.servers.local": 8790,
+    "roshi.models.local": 8780,
+    "roshi.speech.local": 8765,
+    "roshi.board.local": 8785,
+    "roshi.env.local": 8795,
+}
+
+_OPENER_LOCK = threading.Lock()
+_CACHED_CA_MTIME: float | None = None
+_CACHED_OPENER: urllib.request.OpenerDirector | None = None
+
+
+def _build_local_ssl_context() -> ssl.SSLContext:
+    """Build an SSL context trusting Roshi's local CA cert when installed."""
+    ctx = ssl.create_default_context()
+    if _LOCAL_CA_CERT.is_file():
+        try:
+            ctx.load_verify_locations(cafile=str(_LOCAL_CA_CERT))
+        except Exception:
+            pass
+    return ctx
+
+
+def _get_local_opener() -> urllib.request.OpenerDirector:
+    """Return a urllib opener bypassing system proxies and trusting Roshi's local CA cert."""
+    global _CACHED_CA_MTIME, _CACHED_OPENER
+    try:
+        ca_mtime = _LOCAL_CA_CERT.stat().st_mtime if _LOCAL_CA_CERT.is_file() else -1.0
+    except OSError:
+        ca_mtime = -1.0
+    with _OPENER_LOCK:
+        if _CACHED_OPENER is not None and _CACHED_CA_MTIME == ca_mtime:
+            return _CACHED_OPENER
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=_build_local_ssl_context()),
+        )
+        _CACHED_CA_MTIME = ca_mtime
+        _CACHED_OPENER = opener
+        return opener
+
+
+# Backward-compatible module-level opener (bypasses proxies + loads local CA cert if present)
+_LOCAL_OPENER = _get_local_opener()
+
+
+def _fallback_loopback_url(url: str) -> str | None:
+    """Build an internal loopback fallback URL ONLY if `url` targets a known `https://roshi.*.local` host."""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _INTERNAL_FALLBACK_PORTS:
+        return None
+    port = _INTERNAL_FALLBACK_PORTS[host]
+    return urllib.parse.urlunsplit(("http", f"{_LOOPBACK_HOST}:{port}", parsed.path, parsed.query, ""))
+
+
+def _http_json_once(
+    opener: urllib.request.OpenerDirector,
+    method: str,
+    url: str,
+    data: bytes | None,
+    headers: dict[str, str],
+    timeout: float,
+) -> dict[str, Any] | None:
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if 200 <= resp.status < 300:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw:
+                    return {"status": "ok"}
+                return json.loads(raw)
+    except Exception:
+        return None
+    return None
 
 
 def _http_json(method: str, url: str, payload: dict[str, Any] | None = None, timeout: float = 0.6) -> dict[str, Any] | None:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
-            if 200 <= resp.status < 300:
-                return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
+    opener = _get_local_opener()
+    res = _http_json_once(opener, method, url, data, headers, timeout)
+    if res is not None:
+        return res
+    # Silent internal fallback to loopback ONLY if the HTTPS .local hostname fails
+    fallback_url = _fallback_loopback_url(url)
+    if fallback_url:
+        return _http_json_once(opener, method, fallback_url, data, headers, timeout)
     return None
 
 

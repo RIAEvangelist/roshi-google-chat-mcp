@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roshi-google-chat-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Roshi's Google Chat MCP — The Buddha of Automated Communication. Multi-account Google Chat REST API v1 + zero-GCP Web Session MCP server, Antigravity/Claude/Codex plugin, and CLI with SHA-256 SQLite FTS5 vault, non-destructive edit/delete preservation, resumable threaded exports, lockable privacy/redaction policies, declarative watch triggers, scheduled outbox, cards v2, and incoming webhooks."
 readme = "README.md"
 license = "MIT"

@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "roshi-google-chat-mcp": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/bootstrap_mcp.py"
+      ]
+    }
+  }
+}

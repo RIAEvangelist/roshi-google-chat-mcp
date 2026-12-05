@@ -5,14 +5,14 @@
     "url": "https://github.com/RIAEvangelist"
   },
   "metadata": {
-    "description": "Official plugin marketplace for Roshi's Google Chat MCP — The Buddha of Automated Communication for Google Chat spaces, DMs, threads, SHA-256 FTS5 archives, lockable privacy rules, and watch/trigger automations.",
-    "version": "0.1.0"
+    "description": "Official plugin marketplace for Roshi's Google Chat MCP \u2014 The Buddha of Automated Communication for Google Chat spaces, DMs, threads, SHA-256 FTS5 archives, lockable privacy rules, and watch/trigger automations.",
+    "version": "0.1.1"
   },
   "plugins": [
     {
       "name": "roshi-google-chat-mcp",
       "description": "Read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat via REST API v1, zero-GCP Web Session, or Incoming Webhooks.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./"
     }
   ]

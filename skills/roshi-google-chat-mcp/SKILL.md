@@ -55,3 +55,9 @@ The **Buddha of Automated Communication** for **Google Chat** — connects Antig
 - **Watch & trigger rules**:
   - `manage_watch_rules(action="add"|"list"|"toggle"|"delete", name=..., event_types=["message_added","message_edited","message_deleted","mention_received"], actions=[{"type":"reply"|"react"|"sync"|"export"|"webhook"|"antigravity_task"|"command", ...}])`.
   - `manage_chat_watcher(action="start"|"stop"|"status"|"run_once"|"check_new"|"reset_cursor", poll_interval_seconds=15.0)`.
+
+<!-- ROSHI-ECOSYSTEM-INTEGRATION -->
+## Roshi / TWiN Ecosystem & Hostname (`roshi.chat.local`)
+
+- Canonical local hostname: `roshi.chat.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
+- Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.

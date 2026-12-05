@@ -1332,7 +1332,26 @@ def manage_scheduled_messages(
     raise ValueError("Invalid action. Use 'list', 'schedule', 'cancel', or 'process'.")
 
 
+
+# Roshi / TWiN ecosystem auto-registration (non-blocking; no-op if roshi-server-manager-mcp not installed)
+def _register_roshi_ecosystem() -> None:
+    try:
+        from .roshi_ecosystem import register_async
+        register_async(
+            server_id='roshi-google-chat-mcp',
+            name="Roshi's Google Chat MCP",
+            blurb='Read, search, thread, vault, watch, redact, and send across Google Chat with SHA-256 FTS5 archive.',
+            local_hostname='roshi.chat.local',
+            port=None,
+            category='mcp',
+            avatar_preset='mcp-bridge',
+            health_url='',
+        )
+    except Exception:
+        pass
+
 def main() -> None:
+    _register_roshi_ecosystem()
     """Run Roshi's Google Chat MCP over stdio."""
     mcp.run(transport="stdio")
 

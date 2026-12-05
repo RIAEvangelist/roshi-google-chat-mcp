@@ -152,3 +152,33 @@ python -m unittest discover -s tests -v
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+<!-- ROSHI-ECOSYSTEM-INTEGRATION -->
+## Roshi & TWiN Ecosystem Integration (`roshi.chat.local`)
+
+- **Canonical Local Hostname:** `roshi.chat.local` (zero-config browser alias: `roshi.chat.localhost`)
+- **Server Manager Preference (`roshi-server-manager-mcp`):** Automatically detects and registers with `roshi.servers.local` (`http://127.0.0.1:8790`) whenever installed, and proceeds gracefully standalone if you opt not to install it.
+- **Preferred Sibling Roshi MCPs:** `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`
+
+### Multi-Host Install (Antigravity · Hermes · VS Code / GitHub Copilot · Codex · Claude Code)
+
+- **VS Code / GitHub Copilot** (`.vscode/mcp.json` included in this repo):
+  ```json
+  {
+    "servers": {
+      "roshi-google-chat-mcp": {
+        "type": "stdio",
+        "command": "python",
+        "args": ["bootstrap_mcp.py"]
+      }
+    }
+  }
+  ```
+- **Nous Research Hermes Agent** (`config.yaml`):
+  ```yaml
+  mcp_servers:
+    roshi-google-chat-mcp:
+      command: python
+      args: ["bootstrap_mcp.py"]
+  ```
+- **Official MCP Registry / GitHub MCP Registry / PyPI:** `io.github.RIAEvangelist/roshi-google-chat-mcp` (`pip install roshi-google-chat-mcp`)

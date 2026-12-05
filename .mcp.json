@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "roshi-google-chat-mcp": {
+      "command": "uvx",
+      "args": [
+        "roshi-google-chat-mcp"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

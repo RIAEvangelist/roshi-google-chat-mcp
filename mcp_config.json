@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "roshi-google-chat-mcp": {
+      "command": "python",
+      "args": [
+        "bootstrap_mcp.py"
+      ]
+    }
+  }
+}

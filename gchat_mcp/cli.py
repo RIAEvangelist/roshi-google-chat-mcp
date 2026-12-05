@@ -1,0 +1,367 @@
+"""Standalone cross-platform CLI for Roshi's Google Chat MCP (no AI client required).
+
+Examples:
+    roshi-gchat-cli doctor
+    roshi-gchat-cli auth login --alias personal --mode web
+    roshi-gchat-cli auth login --alias work --mode oauth --credentials path/to/credentials.json
+    roshi-gchat-cli spaces
+    roshi-gchat-cli sync --all
+    roshi-gchat-cli search "deployment" --context 2
+    roshi-gchat-cli export "Engineering" --output ~/GoogleChatExports/Engineering
+    roshi-gchat-cli resume-export ~/GoogleChatExports/Engineering --expand-until-to-now
+    roshi-gchat-cli digest --since 24h
+    roshi-gchat-cli send "Engineering" "Calm waters ahead." --dry-run
+    roshi-gchat-cli policy lock
+    roshi-gchat-cli watch daemon --interval 15
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from typing import Any
+
+from .auth import (
+    AccountStore,
+    browser_login_web_session,
+    connect_service_account,
+    oauth_login_loopback,
+)
+from .client import GoogleChatClient
+from .exporter import export_space, resume_export
+from .policy import PrivacyPolicy
+from .server import chat_doctor
+from .vault import ChatVault
+from .watcher import ChatWatchEngine
+
+
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="roshi-gchat-cli",
+        description="Roshi's Google Chat MCP — Standalone CLI (The Buddha of Automated Communication)",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("doctor", help="Inspect environment, accounts, vault, privacy lock, and watcher")
+
+    # auth
+    p_auth = sub.add_parser("auth", help="Manage Google Chat accounts")
+    auth_sub = p_auth.add_subparsers(dest="auth_cmd", required=True)
+    p_login = auth_sub.add_parser("login", help="Connect a Google Chat account")
+    p_login.add_argument("--alias", default=None)
+    p_login.add_argument("--mode", choices=["web", "oauth", "service_account"], default="web")
+    p_login.add_argument("--authuser", type=int, default=0)
+    p_login.add_argument("--credentials", default=None, help="OAuth or Service Account JSON path")
+    p_login.add_argument("--subject", default="", help="Delegated Workspace email for service_account")
+    p_login.add_argument("--headless", action="store_true")
+    p_login.add_argument("--default", action="store_true", dest="make_default")
+    auth_sub.add_parser("list", help="List connected accounts")
+    p_rm = auth_sub.add_parser("remove", help="Remove an account profile")
+    p_rm.add_argument("account")
+
+    # spaces
+    p_sp = sub.add_parser("spaces", help="List Google Chat spaces & DMs")
+    p_sp.add_argument("--account", default=None)
+    p_sp.add_argument("--source", choices=["auto", "vault", "live"], default="auto")
+    p_sp.add_argument("--search", default=None)
+    p_sp.add_argument("--type", dest="space_type", default=None)
+    p_sp.add_argument("--limit", type=int, default=100)
+
+    # sync
+    p_sync = sub.add_parser("sync", help="Sync Google Chat spaces into local SHA-256 FTS5 vault")
+    p_sync.add_argument("--space", default=None)
+    p_sync.add_argument("--account", default=None)
+    p_sync.add_argument("--all", action="store_true", dest="all_accounts")
+    p_sync.add_argument("--max-messages", type=int, default=250)
+    p_sync.add_argument("--no-media", action="store_true")
+
+    # import-takeout
+    p_tk = sub.add_parser("import-takeout", help="Import a Google Takeout Google Chat folder into the vault")
+    p_tk.add_argument("takeout_dir")
+    p_tk.add_argument("--account", default="takeout")
+    p_tk.add_argument("--email", default="")
+    p_tk.add_argument("--no-media", action="store_true")
+
+    # search
+    p_s = sub.add_parser("search", help="Search vaulted messages with FTS5/regex & ±N context")
+    p_s.add_argument("query", nargs="?", default="")
+    p_s.add_argument("--account", default=None)
+    p_s.add_argument("--space", default=None)
+    p_s.add_argument("--sender", default=None)
+    p_s.add_argument("--since", default=None)
+    p_s.add_argument("--until", default=None)
+    p_s.add_argument("--has-media", action="store_true")
+    p_s.add_argument("--mentions-me", action="store_true")
+    p_s.add_argument("--regex", action="store_true")
+    p_s.add_argument("--context", type=int, default=0)
+    p_s.add_argument("--limit", type=int, default=50)
+
+    # digest
+    p_dg = sub.add_parser("digest", help="Get unread & @mentions digest across accounts")
+    p_dg.add_argument("--account", default=None)
+    p_dg.add_argument("--since", default="24h")
+    p_dg.add_argument("--sync", action="store_true")
+
+    # export & resume-export
+    p_ex = sub.add_parser("export", help="Export a space to JSON, Markdown, and searchable HTML")
+    p_ex.add_argument("space")
+    p_ex.add_argument("--account", default=None)
+    p_ex.add_argument("--output", default=None)
+    p_ex.add_argument("--since", default=None)
+    p_ex.add_argument("--until", default=None)
+    p_ex.add_argument("--media-only", action="store_true")
+    p_ex.add_argument("--no-media", action="store_true")
+
+    p_re = sub.add_parser("resume-export", help="Resume/repair an existing export folder")
+    p_re.add_argument("output_dir")
+    p_re.add_argument("--expand-until-to-now", action="store_true")
+
+    # send
+    p_send = sub.add_parser("send", help="Send a Google Chat message (supports --dry-run)")
+    p_send.add_argument("space")
+    p_send.add_argument("text")
+    p_send.add_argument("--account", default=None)
+    p_send.add_argument("--thread", default=None)
+    p_send.add_argument("--thread-key", default=None)
+    p_send.add_argument("--attach", action="append", default=[])
+    p_send.add_argument("--dry-run", action="store_true")
+
+    # webhook
+    p_wh = sub.add_parser("webhook", help="Manage and send via Incoming Webhooks")
+    wh_sub = p_wh.add_subparsers(dest="wh_cmd", required=True)
+    wh_sub.add_parser("list")
+    p_wha = wh_sub.add_parser("add")
+    p_wha.add_argument("name")
+    p_wha.add_argument("url")
+    p_wha.add_argument("--description", default="")
+    p_whr = wh_sub.add_parser("remove")
+    p_whr.add_argument("name")
+    p_whs = wh_sub.add_parser("send")
+    p_whs.add_argument("name")
+    p_whs.add_argument("text")
+    p_whs.add_argument("--thread-key", default=None)
+    p_whs.add_argument("--dry-run", action="store_true")
+
+    # policy (including CLI-only lock/unlock)
+    p_pol = sub.add_parser("policy", help="Inspect, lock/unlock, or edit privacy policy")
+    pol_sub = p_pol.add_subparsers(dest="pol_cmd", required=True)
+    pol_sub.add_parser("show")
+    pol_sub.add_parser("lock", help="Lock policy so MCP tools cannot weaken protections")
+    pol_sub.add_parser("unlock", help="Unlock policy from CLI")
+    p_iga = pol_sub.add_parser("ignore-add")
+    p_iga.add_argument("category", choices=["accounts", "spaces", "threads", "senders", "keywords", "regexes"])
+    p_iga.add_argument("value")
+    p_igr = pol_sub.add_parser("ignore-remove")
+    p_igr.add_argument("category", choices=["accounts", "spaces", "threads", "senders", "keywords", "regexes"])
+    p_igr.add_argument("value")
+    p_pon = pol_sub.add_parser("preset-on")
+    p_pon.add_argument("preset")
+    p_poff = pol_sub.add_parser("preset-off")
+    p_poff.add_argument("preset")
+    p_term = pol_sub.add_parser("redact-term")
+    p_term.add_argument("term")
+    p_term.add_argument("--replacement", default="[REDACTED]")
+    p_term.add_argument("--whole-word", action="store_true")
+
+    # watch
+    p_w = sub.add_parser("watch", help="Run watch rules or scheduled outbox")
+    w_sub = p_w.add_subparsers(dest="w_cmd", required=True)
+    w_sub.add_parser("list")
+    p_wo = w_sub.add_parser("run-once")
+    p_wo.add_argument("--account", default=None)
+    p_wo.add_argument("--dry-run", action="store_true")
+    p_wo.add_argument("--no-sync", action="store_true")
+    p_wd = w_sub.add_parser("daemon")
+    p_wd.add_argument("--interval", type=float, default=15.0)
+    p_wd.add_argument("--account", default=None)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    policy = PrivacyPolicy()
+    store = AccountStore()
+    vault = ChatVault(policy=policy)
+    client = GoogleChatClient(store=store, policy=policy, vault=vault)
+    watcher = ChatWatchEngine(client=client, vault=vault, policy=policy)
+
+    if args.cmd == "doctor":
+        _print_json(chat_doctor())
+        return 0
+
+    if args.cmd == "auth":
+        if args.auth_cmd == "list":
+            _print_json({"default": store.get_default_alias(), "accounts": [a.safe_dict() for a in store.list_accounts()]})
+            return 0
+        if args.auth_cmd == "remove":
+            _print_json(store.remove_account(args.account))
+            return 0
+        if args.auth_cmd == "login":
+            if args.mode == "web":
+                _print_json(
+                    browser_login_web_session(
+                        store, alias=args.alias, authuser=args.authuser, headless=args.headless, make_default=args.make_default
+                    )
+                )
+            elif args.mode == "oauth":
+                if not args.credentials:
+                    parser.error("--credentials is required for --mode oauth")
+                _print_json(
+                    oauth_login_loopback(
+                        store, credentials_path=args.credentials, alias=args.alias, make_default=args.make_default
+                    )
+                )
+            elif args.mode == "service_account":
+                if not args.credentials:
+                    parser.error("--credentials is required for --mode service_account")
+                _print_json(
+                    connect_service_account(
+                        store,
+                        service_account_path=args.credentials,
+                        alias=args.alias,
+                        subject=args.subject,
+                        make_default=args.make_default,
+                    )
+                )
+            return 0
+
+    if args.cmd == "spaces":
+        if args.source == "vault":
+            _print_json(vault.list_spaces(account=args.account, search=args.search, space_type=args.space_type, limit=args.limit))
+        elif args.source == "live":
+            _print_json(client.list_spaces(account=args.account, search=args.search, space_type=args.space_type, page_size=args.limit))
+        else:
+            cached = vault.list_spaces(account=args.account, search=args.search, space_type=args.space_type, limit=args.limit)
+            _print_json(cached if cached else client.list_spaces(account=args.account, search=args.search, space_type=args.space_type, page_size=args.limit))
+        return 0
+
+    if args.cmd == "sync":
+        if args.space:
+            _print_json(client.sync_space(args.space, account=args.account, max_messages=args.max_messages, download_media=not args.no_media))
+        else:
+            _print_json(client.sync_all_spaces(account=args.account, all_accounts=args.all_accounts, max_messages_per_space=args.max_messages, download_media=not args.no_media))
+        return 0
+
+    if args.cmd == "import-takeout":
+        _print_json(vault.import_takeout(args.takeout_dir, account=args.account, account_email=args.email, import_media=not args.no_media))
+        return 0
+
+    if args.cmd == "search":
+        _print_json(
+            vault.search_messages(
+                query=args.query,
+                account=args.account,
+                space=args.space,
+                sender=args.sender,
+                since=args.since,
+                until=args.until,
+                has_media=args.has_media,
+                mentions_me=args.mentions_me,
+                regex=args.regex,
+                context_messages=args.context,
+                limit=args.limit,
+            )
+        )
+        return 0
+
+    if args.cmd == "digest":
+        if args.sync:
+            client.sync_all_spaces(account=args.account, all_accounts=(args.account is None), download_media=False)
+        _print_json(vault.get_unread_digest(account=args.account, since=args.since))
+        return 0
+
+    if args.cmd == "export":
+        _print_json(
+            export_space(
+                vault,
+                args.space,
+                account=args.account,
+                output_dir=args.output,
+                since=args.since,
+                until=args.until,
+                include_media=not args.no_media,
+                media_only=args.media_only,
+            )
+        )
+        return 0
+
+    if args.cmd == "resume-export":
+        _print_json(resume_export(vault, args.output_dir, expand_until_to_now=args.expand_until_to_now))
+        return 0
+
+    if args.cmd == "send":
+        _print_json(
+            client.send_message(
+                args.space,
+                args.text,
+                account=args.account,
+                thread_name=args.thread,
+                thread_key=args.thread_key,
+                attachments=args.attach or None,
+                dry_run=args.dry_run,
+            )
+        )
+        return 0
+
+    if args.cmd == "webhook":
+        if args.wh_cmd == "list":
+            _print_json(store.list_webhooks())
+        elif args.wh_cmd == "add":
+            _print_json(store.add_webhook(args.name, args.url, args.description))
+        elif args.wh_cmd == "remove":
+            _print_json(store.remove_webhook(args.name))
+        elif args.wh_cmd == "send":
+            _print_json(client.send_webhook_message(args.name, args.text, thread_key=args.thread_key, dry_run=args.dry_run))
+        return 0
+
+    if args.cmd == "policy":
+        if args.pol_cmd == "show":
+            _print_json(policy.get_summary())
+        elif args.pol_cmd == "lock":
+            _print_json(policy.set_locked(True))
+        elif args.pol_cmd == "unlock":
+            _print_json(policy.set_locked(False))
+        elif args.pol_cmd == "ignore-add":
+            _print_json(policy.add_ignore(args.category, args.value))
+        elif args.pol_cmd == "ignore-remove":
+            _print_json(policy.remove_ignore(args.category, args.value, allow_when_locked=True))
+        elif args.pol_cmd == "preset-on":
+            _print_json(policy.enable_redaction_preset(args.preset))
+        elif args.pol_cmd == "preset-off":
+            _print_json(policy.disable_redaction_preset(args.preset, allow_when_locked=True))
+        elif args.pol_cmd == "redact-term":
+            _print_json(policy.add_redaction_term(args.term, replacement=args.replacement, whole_word=args.whole_word))
+        return 0
+
+    if args.cmd == "watch":
+        if args.w_cmd == "list":
+            _print_json(watcher.list_rules())
+            return 0
+        if args.w_cmd == "run-once":
+            _print_json(watcher.run_once(account=args.account, sync_first=not args.no_sync, dry_run=args.dry_run))
+            return 0
+        if args.w_cmd == "daemon":
+            print(f"[roshi-google-chat-mcp] Watching every {args.interval}s (Ctrl+C to stop)...", file=sys.stderr)
+            try:
+                while True:
+                    res = watcher.run_once(account=args.account, sync_first=True, dry_run=False)
+                    if res["triggered_count"] or (res.get("outbox") or {}).get("due_count"):
+                        _print_json(res)
+                    time.sleep(max(3.0, args.interval))
+            except KeyboardInterrupt:
+                return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

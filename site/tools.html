@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>30 MCP Tools — Roshi's Google Chat MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Sangha Automation</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html" aria-current="page">30 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">MCP 2.x Stdio Surface</span>
+    <h1>All 30 MCP Tools</h1>
+    <p class="lead">Filter by tool name, category, or capability.</p>
+
+    <input id="tool-filter" class="filter-input" type="search" placeholder="Filter tools (e.g. thread, webhook, privacy, schedule, card)...">
+
+    <table>
+      <thead>
+        <tr><th>Category</th><th>Tool</th><th>Purpose</th></tr>
+      </thead>
+      <tbody>
+        <tr data-tool-row><td>Auth &amp; Doctor</td><td><code>chat_doctor</code></td><td>Inspect browser readiness, accounts, webhooks, vault stats, privacy lock, watcher &amp; Roshi Suite status.</td></tr>
+        <tr data-tool-row><td>Auth &amp; Doctor</td><td><code>connect_account</code></td><td>Connect an account via <code>mode="web"</code> (zero-GCP), <code>mode="oauth"</code> (REST v1), or <code>mode="service_account"</code>.</td></tr>
+        <tr data-tool-row><td>Auth &amp; Doctor</td><td><code>list_accounts</code></td><td>List connected accounts (safe metadata only, zero credentials).</td></tr>
+        <tr data-tool-row><td>Auth &amp; Doctor</td><td><code>manage_webhooks</code></td><td>Add, list, or remove named Incoming Webhooks (tokens always masked).</td></tr>
+        <tr data-tool-row><td>Spaces &amp; Members</td><td><code>list_spaces</code></td><td>List non-ignored spaces, group chats, and DMs from vault or live API.</td></tr>
+        <tr data-tool-row><td>Spaces &amp; Members</td><td><code>get_space</code></td><td>Inspect space metadata or find a 1:1 DM by user email (<code>find_dm_user</code>).</td></tr>
+        <tr data-tool-row><td>Spaces &amp; Members</td><td><code>list_members</code></td><td>List space members and roles while omitting ignored senders.</td></tr>
+        <tr data-tool-row><td>Spaces &amp; Members</td><td><code>create_space</code></td><td>Create or setup a space with optional initial members (<code>dry_run=True</code> default).</td></tr>
+        <tr data-tool-row><td>Spaces &amp; Members</td><td><code>manage_read_state</code></td><td>Inspect or mark a space as read (<code>action="get"|"mark_read"</code>).</td></tr>
+        <tr data-tool-row><td>Read &amp; Search</td><td><code>get_messages</code></td><td>Read messages with inclusive <code>since</code>/<code>until</code>, thread, sender, media, and search filters.</td></tr>
+        <tr data-tool-row><td>Read &amp; Search</td><td><code>get_thread</code></td><td>Read an entire Google Chat thread chronologically with reactions and edit history.</td></tr>
+        <tr data-tool-row><td>Read &amp; Search</td><td><code>search_messages</code></td><td>Direct FTS5 + regex search with <code>±N</code> context, <code>mentions_me</code>, pagination &amp; anti-oracle redaction.</td></tr>
+        <tr data-tool-row><td>Read &amp; Search</td><td><code>get_unread_digest</code></td><td>Cross-account digest of unread spaces, <code>@mentions</code>, and remote deletion alerts.</td></tr>
+        <tr data-tool-row><td>Read &amp; Search</td><td><code>extract_attachment</code></td><td>Copy or download a single attachment with SHA-256 verification.</td></tr>
+        <tr data-tool-row><td>Vault &amp; Export</td><td><code>sync_spaces</code></td><td>Incremental sync into SHA-256 FTS5 vault with non-destructive edit/delete preservation.</td></tr>
+        <tr data-tool-row><td>Vault &amp; Export</td><td><code>import_takeout</code></td><td>Import extracted Google Takeout Google Chat folders into the vault.</td></tr>
+        <tr data-tool-row><td>Vault &amp; Export</td><td><code>export_space</code></td><td>Crash-safe atomic export to <code>messages.json</code>, threaded <code>chat.md</code>, searchable <code>index.html</code>, and <code>manifest.json</code>.</td></tr>
+        <tr data-tool-row><td>Vault &amp; Export</td><td><code>resume_export</code></td><td>Clean <code>.part</code> leftovers, repair missing media, backfill attachments &amp; append new messages.</td></tr>
+        <tr data-tool-row><td>Send &amp; React</td><td><code>send_message</code></td><td>Send text, thread replies, and/or local file attachments (<code>dry_run=True</code> default).</td></tr>
+        <tr data-tool-row><td>Send &amp; React</td><td><code>send_card_message</code></td><td>Send structured Google Chat Cards v2 to a space or named webhook (<code>dry_run=True</code> default).</td></tr>
+        <tr data-tool-row><td>Send &amp; React</td><td><code>send_webhook_message</code></td><td>Post text directly to a named Incoming Webhook (<code>dry_run=True</code> default).</td></tr>
+        <tr data-tool-row><td>Send &amp; React</td><td><code>manage_message</code></td><td>Edit (<code>update</code>) or delete (<code>delete</code>) a message safely (<code>dry_run=True</code> default).</td></tr>
+        <tr data-tool-row><td>Send &amp; React</td><td><code>manage_reaction</code></td><td>List, add, or remove Unicode emoji reactions on any message.</td></tr>
+        <tr data-tool-row><td>Privacy Policy</td><td><code>get_privacy_policy</code></td><td>Inspect ignore lists, redaction rules, lock state, and policy path.</td></tr>
+        <tr data-tool-row><td>Privacy Policy</td><td><code>manage_ignore_list</code></td><td>Add/remove ignored accounts, spaces, threads, senders, keywords, regexes (respects lock).</td></tr>
+        <tr data-tool-row><td>Privacy Policy</td><td><code>manage_redaction_rules</code></td><td>Toggle presets, custom terms/regexes, and <code>block_media_on_redacted</code> (respects lock).</td></tr>
+        <tr data-tool-row><td>Privacy Policy</td><td><code>test_redaction</code></td><td>Preview ignore matching and redaction on sample text without touching Google Chat.</td></tr>
+        <tr data-tool-row><td>Automation</td><td><code>manage_watch_rules</code></td><td>Add, list, toggle, or delete declarative watch/trigger rules.</td></tr>
+        <tr data-tool-row><td>Automation</td><td><code>manage_chat_watcher</code></td><td>Start/stop live daemon, check new messages, reset cursor, or run watch rules once.</td></tr>
+        <tr data-tool-row><td>Automation</td><td><code>manage_scheduled_messages</code></td><td>Schedule future/delayed sends, list queue, cancel pending sends, or process due messages.</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

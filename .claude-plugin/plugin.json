@@ -1,0 +1,24 @@
+{
+  "name": "roshi-google-chat-mcp",
+  "version": "0.1.0",
+  "description": "The Buddha of Automated Communication — read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat (Workspace REST API v1, zero-GCP Web Session, and Incoming Webhooks).",
+  "author": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-google-chat-mcp",
+  "license": "MIT",
+  "keywords": [
+    "google-chat",
+    "gchat",
+    "google-workspace",
+    "messaging",
+    "automation",
+    "watch-triggers",
+    "privacy",
+    "mcp",
+    "local-first"
+  ],
+  "mcpServers": "./.claude-plugin/mcp.json"
+}

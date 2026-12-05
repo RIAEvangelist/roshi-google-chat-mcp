@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI &amp; Setup — Roshi's Google Chat MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Sangha Automation</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">30 Tools</a>
+        <a href="cli.html" aria-current="page">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Setup &amp; Standalone CLI</span>
+    <h1>Install &amp; Connect in Minutes</h1>
+    <p class="lead">Run natively in Antigravity, Claude Code, OpenAI Codex, Cursor, or directly from your terminal with zero AI client required.</p>
+
+    <h2>1. Choose Your Connection Mode</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Zero-GCP Web Session (Fastest)</h3>
+        <pre><code>.\gchat-tool.ps1 auth login --alias personal --mode web</code></pre>
+        <p>Works on personal <code>@gmail.com</code> and Workspace accounts—signs into <code>chat.google.com</code> once in an isolated Chrome/Edge profile.</p>
+      </div>
+      <div class="card">
+        <h3>Workspace OAuth 2.0 (Full REST API v1)</h3>
+        <pre><code>.\gchat-tool.ps1 auth login --alias work --mode oauth --credentials credentials.json</code></pre>
+        <p>Runs a local PKCE loopback flow and automatically refreshes access tokens for full spaces, threads, reactions, Cards v2, and binary media support.</p>
+      </div>
+      <div class="card">
+        <h3>Service Account / Chat Bot</h3>
+        <pre><code>.\gchat-tool.ps1 auth login --alias bot --mode service_account --credentials sa.json</code></pre>
+        <p>Pass <code>--subject user@domain.com</code> for Workspace domain-wide delegation.</p>
+      </div>
+    </div>
+
+    <h2>2. Common CLI Commands</h2>
+    <div class="code-box">
+      <button class="copy-btn" data-copy-target="#cli-examples">Copy</button>
+      <pre><code id="cli-examples">.\gchat-tool.ps1 doctor
+.\gchat-tool.ps1 spaces
+.\gchat-tool.ps1 sync --all
+.\gchat-tool.ps1 import-takeout "C:\Takeout\Google Chat" --account archive
+.\gchat-tool.ps1 search "sprint review" --since 2026-06-01 --until 2026-06-30 --context 2
+.\gchat-tool.ps1 digest --since 24h
+.\gchat-tool.ps1 export "Engineering" --output "$HOME\GoogleChatExports\Engineering"
+.\gchat-tool.ps1 resume-export "$HOME\GoogleChatExports\Engineering" --expand-until-to-now
+.\gchat-tool.ps1 send "Engineering" "Calm waters ahead." --dry-run
+.\gchat-tool.ps1 policy ignore-add spaces "Attorney*"
+.\gchat-tool.ps1 policy preset-on ssn
+.\gchat-tool.ps1 policy lock
+.\gchat-tool.ps1 watch daemon --interval 15</code></pre>
+    </div>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

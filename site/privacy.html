@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy &amp; Vault — Roshi's Google Chat MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Sangha Automation</a>
+        <a href="privacy.html" aria-current="page">Privacy &amp; Vault</a>
+        <a href="tools.html">30 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Security &amp; Chain-of-Custody</span>
+    <h1>Lockable Privacy Policy &amp; Non-Destructive Vault</h1>
+    <p class="lead">
+      Every rule lives privately outside source repos at <code>~/.roshi-google-chat-mcp/privacy_policy.json</code>
+      and is enforced at the lowest layer before any tool, search, export, or watch trigger ever sees message data.
+    </p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Strict 6-Category Ignore List</h3>
+        <p>Block <code>accounts</code>, <code>spaces</code> (exact or glob like <code>Attorney*</code>), <code>threads</code>, <code>senders</code>, <code>keywords</code>, and <code>regexes</code> across reads, searches, exports, watchers, and sends.</p>
+      </div>
+      <div class="card">
+        <h3>PII &amp; Secret Redaction</h3>
+        <p>Built-in presets: <code>ssn</code>, Luhn-validated <code>credit_card</code>, <code>email</code>, <code>phone</code>, <code>secrets</code> (API keys, Bearer/OAuth tokens, PEM blocks), <code>bank_account</code>, and <code>ipv4</code>, plus custom terms and regexes.</p>
+      </div>
+      <div class="card">
+        <h3>Anti-Oracle Search Protection</h3>
+        <p>Search queries are evaluated against the <strong>post-redaction</strong> message body so searching for a redacted secret can never confirm whether it exists.</p>
+      </div>
+      <div class="card">
+        <h3>Non-Destructive Edit &amp; Delete Shield</h3>
+        <p>Remote edits append prior versions to <code>edit_history</code> while preserving <code>original_text</code>. Remote deletions never delete vaulted records—they stamp <code>deleted_remotely_at</code>.</p>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>Tamper-Resistant CLI Lock:</strong> Run <code>.\gchat-tool.ps1 policy lock</code> from your terminal.
+      While locked, AI agents can inspect the policy and <em>add</em> stricter ignore/redaction rules, but any attempt to
+      remove ignore entries or weaken redaction raises <code>PolicyLockedError</code> until you run <code>policy unlock</code> locally.
+    </div>
+
+    <h2>Zero-Leakage Credential Boundary</h2>
+    <table>
+      <thead>
+        <tr><th>Asset</th><th>Private Path</th><th>Guarantee</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>OAuth &amp; Service Account Keys</td><td><code>~/.roshi-google-chat-mcp/accounts/&lt;alias&gt;/</code></td><td>Mode <code>0600</code> on POSIX; access/refresh tokens &amp; private keys never returned by MCP tools.</td></tr>
+        <tr><td>Web Session Cookies</td><td><code>~/.roshi-google-chat-mcp/accounts/&lt;alias&gt;/browser_profile</code></td><td>Isolated profile; <code>SAPISID</code>/<code>SID</code> cookies never logged or echoed.</td></tr>
+        <tr><td>Incoming Webhooks</td><td><code>~/.roshi-google-chat-mcp/webhooks.json</code></td><td>Secret <code>key=</code> and <code>token=</code> query parameters are always masked in outputs.</td></tr>
+        <tr><td>Local SHA-256 Vault</td><td><code>~/RoshiGoogleChat/vault.db</code></td><td>WAL SQLite + FTS5 + SHA-256 verified media files outside all code repos.</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "name": "roshi-google-chat-mcp",
+  "version": "0.1.0",
+  "description": "The Buddha of Automated Communication — multi-account Google Chat MCP server and workflow skill: read, search, thread, sync into a SHA-256 FTS5 vault, export resumable archives, enforce lockable ignore/redaction policies, watch & automate replies/tasks, schedule sends, and post Cards v2.",
+  "author": {
+    "name": "RIAEvangelist (Brandon Nozaki Miller)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-google-chat-mcp",
+  "license": "MIT",
+  "keywords": [
+    "google-chat",
+    "gchat",
+    "google-workspace",
+    "automation",
+    "watch-triggers",
+    "chain-of-custody",
+    "redaction",
+    "mcp",
+    "local-first"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Roshi's Google Chat MCP",
+    "shortDescription": "The Buddha of Automated Communication for Google Chat: search, vault, export, watch & send",
+    "longDescription": "Connect any AI assistant to Google Chat across personal Gmail and Workspace accounts via Official REST API v1, zero-GCP Web Sessions, or Incoming Webhooks. Maintain a crash-safe SHA-256 SQLite FTS5 vault with non-destructive edit/delete preservation, enforce lockable ignore lists and PII redaction, run declarative watch/trigger automations, schedule delayed sends, and export searchable threaded archives.",
+    "developerName": "RIAEvangelist (Roshi)",
+    "category": "Communication",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Run chat doctor and connect my Google Chat account.",
+      "Give me an unread digest and @mentions across all connected Google Chat spaces.",
+      "Set up a watch rule to react, archive, and trigger an Antigravity task when a key message arrives."
+    ],
+    "websiteURL": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
+    "termsOfServiceURL": "https://github.com/RIAEvangelist/roshi-google-chat-mcp/blob/main/LICENSE",
+    "brandColor": "#00897B",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png",
+    "screenshots": [
+      "./assets/roshi-google-chat-mcp-header.png"
+    ],
+    "supportURL": "https://github.com/RIAEvangelist/roshi-google-chat-mcp/issues"
+  }
+}

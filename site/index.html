@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roshi's Google Chat MCP — The Buddha of Automated Communication</title>
+  <meta property="og:title" content="Roshi's Google Chat MCP">
+  <meta property="og:description" content="The Buddha of Automated Communication for Google Chat: multi-account REST API v1 + zero-GCP Web, SHA-256 FTS5 vault, privacy lock, watch triggers, and scheduled sends.">
+  <meta property="og:image" content="assets/og-preview.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html" aria-current="page">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Sangha Automation</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">30 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <img class="hero-banner" src="assets/roshi-google-chat-mcp-header.png" alt="Roshi's Google Chat MCP Hero Banner — Roshi teaching monks with glowing emerald chat threads">
+      <div class="hero-body">
+        <span class="eyebrow">Open MCP 2.x Server &middot; Antigravity &middot; Claude &middot; Codex &middot; CLI</span>
+        <h1>The Buddha of Automated Communication for Google Chat</h1>
+        <p class="lead">
+          Stillness across every space, DM, and thread. Connect personal Gmail or Google Workspace accounts via
+          <strong>Official REST API v1</strong>, <strong>zero-GCP Web Sessions</strong>, or <strong>Incoming Webhooks</strong>
+          — backed by a crash-safe SHA-256 SQLite FTS5 vault, lockable privacy rules, and declarative watch triggers.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="cli.html">Install &amp; Setup</a>
+          <a class="btn" href="workflows.html">Sangha Automations</a>
+          <a class="btn" href="tools.html">All 30 MCP Tools</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid" aria-label="Documentation sections">
+      <a class="card" href="capabilities.html">
+        <h3>Universal Access &amp; Vault &rarr;</h3>
+        <p>REST API v1, zero-GCP Chrome/Edge sessions, Incoming Webhooks, Google Takeout import, threads, reactions, Cards v2, and unread digests.</p>
+      </a>
+      <a class="card" href="workflows.html">
+        <h3>Sangha Watch &amp; Scheduling &rarr;</h3>
+        <p>Declarative watch triggers (reply, react, sync, export, webhook, Antigravity tasks, Codex CLI) plus a local scheduled outbox queue.</p>
+      </a>
+      <a class="card" href="privacy.html">
+        <h3>Privacy Lock &amp; Edit Shield &rarr;</h3>
+        <p>Non-destructive edit history and remote deletion preservation, strict ignore lists, Luhn-validated PII redaction, and CLI-only lock mode.</p>
+      </a>
+      <a class="card" href="tools.html">
+        <h3>30 MCP Tools Reference &rarr;</h3>
+        <p>Filterable reference covering diagnostics, auth, spaces, threads, FTS5 search, resumable exports, Cards v2, privacy, and automation.</p>
+      </a>
+    </section>
+
+    <section id="quick-install">
+      <h2>Quick Install</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn" role="tab" aria-selected="true" data-install-tab="antigravity">Antigravity</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="uvx">Claude / Cursor / uvx</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="codex">OpenAI Codex</button>
+      </div>
+      <div class="code-box" data-install-panel="antigravity">
+        <button class="copy-btn" data-copy-target="#cmd-agy">Copy</button>
+        <pre><code id="cmd-agy">agy plugin install RIAEvangelist/roshi-google-chat-mcp</code></pre>
+      </div>
+      <div class="code-box" data-install-panel="uvx" hidden>
+        <button class="copy-btn" data-copy-target="#cmd-uvx">Copy</button>
+        <pre><code id="cmd-uvx">{
+  "mcpServers": {
+    "roshi-google-chat-mcp": { "command": "uvx", "args": ["roshi-google-chat-mcp"] }
+  }
+}</code></pre>
+      </div>
+      <div class="code-box" data-install-panel="codex" hidden>
+        <button class="copy-btn" data-copy-target="#cmd-codex">Copy</button>
+        <pre><code id="cmd-codex">[mcp_servers.roshi-google-chat-mcp]
+command = "uvx"
+args = ["roshi-google-chat-mcp"]</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

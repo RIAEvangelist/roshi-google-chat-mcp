@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.RIAEvangelist/roshi-google-chat-mcp",
+  "title": "Roshi's Google Chat MCP",
+  "description": "The Buddha of Automated Communication — multi-account Google Chat MCP with FTS5 vault, privacy lock, watch triggers, exports, scheduling, cards v2, and webhooks.",
+  "version": "0.1.0",
+  "websiteUrl": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
+  "repository": {
+    "url": "https://github.com/RIAEvangelist/roshi-google-chat-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "roshi-google-chat-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

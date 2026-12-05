@@ -1,0 +1,19 @@
+{
+  "name": "roshi-google-chat-mcp",
+  "displayName": "Roshi's Google Chat MCP",
+  "version": "0.1.0",
+  "description": "The Buddha of Automated Communication — read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat (Workspace REST API v1, zero-GCP Web Session, and Incoming Webhooks) with a SHA-256 FTS5 vault and lockable privacy policy.",
+  "author": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-google-chat-mcp",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run chat doctor and connect my Google Chat account (OAuth or zero-GCP web session)",
+    "Give me an unread digest and @mentions across all my Google Chat spaces",
+    "Sync my team space into the local SHA-256 vault and export a searchable threaded archive",
+    "Set up a watch rule to auto-react, log, and spawn an Antigravity task whenever someone mentions an urgent request"
+  ]
+}

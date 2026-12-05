@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sangha Automation — Roshi's Google Chat MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html" aria-current="page">Sangha Automation</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">30 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">The Buddha of Automated Communication</span>
+    <h1>Sangha Watch Triggers &amp; Scheduled Outbox</h1>
+    <p class="lead">
+      Like a calm teacher guiding monks on a quiet temple veranda, Roshi's Google Chat MCP listens across spaces,
+      filters out noise and private zones, and answers with exact discipline—never looping, never leaking redacted text.
+    </p>
+
+    <figure class="feature-figure">
+      <img src="assets/roshi-sangha-automation.png" alt="Roshi conversing calmly with monks as glowing emerald and gold chat threads drift across the temple veranda">
+      <figcaption>Roshi in dialogue with the Sangha: automated threads, reactions, and watch rules flowing with stillness and clarity.</figcaption>
+    </figure>
+
+    <h2>Declarative Watch Rules</h2>
+    <p class="lead">
+      Every rule watches one or more events (<code>message_added</code>, <code>message_edited</code>,
+      <code>message_deleted</code>, <code>mention_received</code>), excludes outgoing messages by default to prevent
+      reply loops, and redacts all template fields (<code>{sender}</code>, <code>{space}</code>, <code>{body}</code>)
+      and <code>GCHAT_*</code> environment variables before executing actions.
+    </p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>1. Auto-Acknowledge &amp; Triage</h3>
+        <p>Match <code>mention_received</code> or keyword <code>urgent</code> &rarr; <code>react</code> with <code>👀</code>, <code>reply</code> in the exact same thread, and spawn an <code>antigravity_task</code> to investigate.</p>
+      </div>
+      <div class="card">
+        <h3>2. Evidence &amp; Deletion Alert</h3>
+        <p>Match <code>message_deleted</code> or <code>message_edited</code> &rarr; preserve original text in the SHA-256 vault, run an incremental <code>export</code>, and forward a redacted alert to your private <code>webhook</code>.</p>
+      </div>
+      <div class="card">
+        <h3>3. Scheduled Outbox Queue</h3>
+        <p>Queue reminders or announcements via <code>manage_scheduled_messages(action="schedule", delay_minutes=60)</code> or an exact <code>send_at</code> timestamp—automatically dispatched by the watcher or <code>/schedule</code>.</p>
+      </div>
+      <div class="card">
+        <h3>4. Roshi Suite Bridge</h3>
+        <p>Use the <code>command</code> action to invoke Codex CLI, forward summaries into <strong>Roshi's Signal MCP</strong>, or transcribe audio attachments with <strong>Roshi's Transcription MCP</strong>.</p>
+      </div>
+    </div>
+
+    <h2>Two Ways to Run the Watcher</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Live Background Daemon</h3>
+        <pre><code>manage_chat_watcher(action="start", poll_interval_seconds=15)</code></pre>
+        <p>Or from your shell: <code>.\gchat-tool.ps1 watch daemon --interval 15</code></p>
+      </div>
+      <div class="card">
+        <h3>One-Shot / Cron / Antigravity <code>/schedule</code></h3>
+        <pre><code>manage_chat_watcher(action="run_once", dry_run=False)</code></pre>
+        <p>Advances the persistent cursor atomically and flushes any due scheduled outbox messages.</p>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

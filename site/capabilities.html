@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capabilities — Roshi's Google Chat MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Chat MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html" aria-current="page">Capabilities</a>
+        <a href="workflows.html">Sangha Automation</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">30 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Capabilities</span>
+    <h1>Three Ways to Connect, One Unified Local Vault</h1>
+    <p class="lead">
+      Whether you run Google Workspace with full REST API v1 permissions or a personal <code>@gmail.com</code> account
+      without a Google Cloud project, every space flows into the exact same searchable SHA-256 FTS5 archive.
+    </p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Official REST API v1 (OAuth &amp; Bot)</h3>
+        <p>Full PKCE OAuth 2.0 loopback login with auto-refresh plus RS256 Service Account / delegated Workspace support for spaces, DMs, threads, members, reactions, binary media upload/download, Cards v2, and read state.</p>
+      </div>
+      <div class="card">
+        <h3>Zero-GCP Web Session Mode</h3>
+        <p>Launches an isolated Chrome or Edge profile at <code>~/.roshi-google-chat-mcp/accounts/&lt;alias&gt;/browser_profile</code> on <code>chat.google.com/u/{authuser}/</code> — works for personal Gmail and Workspace with zero API console setup.</p>
+      </div>
+      <div class="card">
+        <h3>Named Incoming Webhooks</h3>
+        <p>Store space webhooks privately in <code>webhooks.json</code> (secret <code>key</code>/<code>token</code> query values always masked) to post plain updates or rich Cards v2 with zero OAuth ceremony.</p>
+      </div>
+      <div class="card">
+        <h3>Instant FTS5 Search &amp; ±N Context</h3>
+        <p>Query millions of characters locally with inclusive <code>since</code>/<code>until</code> dates, regex, sender/thread/media/<code>mentions_me</code> filters, pagination, and <code>±N</code> surrounding messages.</p>
+      </div>
+      <div class="card">
+        <h3>Crash-Safe Resumable Exports</h3>
+        <p>Atomic <code>.part</code> media writes with original timestamps, <code>messages.json</code>, threaded <code>chat.md</code>, searchable <code>index.html</code> gallery with thread filter, and one-call <code>resume_export</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Google Takeout Importer</h3>
+        <p>Ingest historical Google Takeout <code>Google Chat</code> folders (<code>messages.json</code>, <code>group_info.json</code>, media) straight into the same SHA-256 vault for unified search and auditing.</p>
+      </div>
+    </div>
+
+    <h2>Communication Primitives Built for Clarity</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Calm Unread &amp; @Mentions Digest</h3>
+        <p><code>get_unread_digest</code> scans every connected account in one call—returning unread spaces, direct <code>@mentions</code>, and any remote-deletion alerts without doom-scrolling twenty tabs.</p>
+      </div>
+      <div class="card">
+        <h3>Interactive Cards v2 &amp; Reactions</h3>
+        <p>Publish clean structured summaries (headers, key-value rows, link buttons) via <code>send_card_message</code> and acknowledge messages with Unicode emoji reactions (<code>manage_reaction</code>).</p>
+      </div>
+      <div class="card">
+        <h3>Threaded Discipline</h3>
+        <p>Read complete threads chronologically with <code>get_thread</code> and reply directly into existing threads (<code>thread_name</code>) or deterministic topic threads (<code>thread_key</code>).</p>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

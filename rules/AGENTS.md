@@ -1,0 +1,7 @@
+# Roshi's Google Chat MCP Safety & Integrity Rules
+
+- Never display, log, commit, or write OAuth tokens (`access_token`, `refresh_token`, `client_secret`), service-account private keys, Google session cookies (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`, `SID`, `OSID`), or Incoming Webhook secret `key=`/`token=` query values into chat replies, artifacts, or repository files.
+- Before calling `send_message`, `send_card_message`, `send_webhook_message`, `create_space`, or `manage_message` (`update`/`delete`) with `dry_run=false`, always confirm the exact target space/webhook, thread, message text/card, and attachment paths with the user unless they explicitly authorized that exact mutation in the current turn.
+- Never attempt to bypass, work around, or inspect local vault SQLite files directly when an account, space, thread, sender, or message is blocked by the local privacy ignore policy (`PermissionError` / `PolicyLockedError`), and never ask the user to unlock a CLI-locked privacy policy unless they explicitly request it.
+- Preserve non-destructive chain-of-custody in the local vault: never delete vaulted messages or edit histories when a message is edited or deleted remotely in Google Chat (`original_text`, `edit_history`, and `deleted_remotely_at` must remain intact).
+- Keep synced vaults (`~/RoshiGoogleChat/`), exports (`~/GoogleChatExports/`), and private state (`~/.roshi-google-chat-mcp/`) outside source repositories.

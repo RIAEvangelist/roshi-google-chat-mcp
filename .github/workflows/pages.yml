@@ -1,0 +1,63 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Validate and deploy GitHub Pages site
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate site artifact
+        shell: bash
+        run: |
+          for REQUIRED_PATH in \
+            site/index.html site/capabilities.html site/workflows.html site/privacy.html site/tools.html site/cli.html \
+            site/styles.css \
+            site/app.js \
+            site/.nojekyll \
+            site/assets/logo.png \
+            site/assets/roshi-google-chat-mcp-header.png \
+            site/assets/roshi-sangha-automation.png
+          do
+            test -f "$REQUIRED_PATH"
+          done
+          if find site -type l -print -quit | grep -q .; then
+            echo "The Pages artifact must not contain symbolic links." >&2
+            exit 1
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

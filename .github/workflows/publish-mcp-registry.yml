@@ -1,6 +1,9 @@
 name: Publish to Official MCP Registry
 
 on:
+  push:
+    tags:
+      - "v*"
   release:
     types: [published]
   workflow_dispatch:

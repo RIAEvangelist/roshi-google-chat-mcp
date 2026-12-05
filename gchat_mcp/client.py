@@ -586,8 +586,8 @@ class GoogleChatClient:
                 profile.alias, space_id, live_ids, window_min_ms=min_ts
             )
 
-        # Refresh space read state in OAuth mode
-        if profile.mode == "oauth":
+        # Refresh space read state in OAuth / env Bearer token mode
+        if profile.mode in ("oauth", "env"):
             try:
                 rs = self.get_read_state(space_id, account=profile.alias)
                 if rs.get("last_read_ms"):
@@ -906,7 +906,7 @@ class GoogleChatClient:
     def get_read_state(self, space: str, *, account: str | None = None) -> dict[str, Any]:
         profile = self.store.get_account(account)
         space_id = self._resolve_space_id(profile, space)
-        if profile.mode != "oauth":
+        if profile.mode not in ("oauth", "env"):
             sp = self.vault.resolve_space(space_id, account=profile.alias)
             return {
                 "space_id": space_id,
@@ -933,7 +933,7 @@ class GoogleChatClient:
         space_id = self._resolve_space_id(profile, space)
         self.policy.ensure_space_allowed(space_id, account=profile.alias)
         ts = last_read_time or now_iso()
-        if profile.mode == "oauth":
+        if profile.mode in ("oauth", "env"):
             raw = self._rest_request(
                 profile,
                 "PATCH",
@@ -955,7 +955,7 @@ class GoogleChatClient:
 
     def send_webhook_message(
         self,
-        webhook: str,
+        webhook: str = "",
         text: str = "",
         *,
         thread_key: str | None = None,
@@ -1010,7 +1010,7 @@ class GoogleChatClient:
         if cached:
             return str(cached["space_id"])
         # Refresh space list once if not cached
-        if profile.mode in ("oauth", "service_account"):
+        if profile.mode in ("oauth", "service_account", "env"):
             listed = self.list_spaces(account=profile.alias, fetch_all=True)
             low = s.lower()
             for sp in listed["spaces"]:

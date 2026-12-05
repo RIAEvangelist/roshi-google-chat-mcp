@@ -26,8 +26,11 @@ from .auth import (
     browser_login_web_session,
     connect_service_account,
     detect_system_browser_channel,
+    get_env_sources_summary,
     oauth_login_loopback,
+    resolve_oauth_client_file,
     setup_oauth_client,
+    write_antigravity_oauth_auth_json,
 )
 from .client import GoogleChatClient, build_card_v2
 from .exporter import export_space as run_export_space
@@ -98,6 +101,7 @@ def chat_doctor() -> dict[str, Any]:
         "has_shared_oauth_client": store.shared_oauth_client_file.exists(),
         "default_account": store.get_default_alias(),
         "accounts": [a.safe_dict() for a in store.list_accounts()],
+        "env_sources": get_env_sources_summary(),
         "webhooks": store.list_webhooks(),
         "vault": vault.stats(),
         "privacy": {
@@ -218,6 +222,7 @@ def setup_oauth(
     alias: str | None = None,
     make_default: bool = False,
     timeout_seconds: int = 180,
+    sync_antigravity_auth_json: bool = True,
 ) -> dict[str, Any]:
     """Create or import a reusable Google Chat OAuth Desktop client JSON (zero secret leakage)."""
     return setup_oauth_client(
@@ -235,12 +240,16 @@ def setup_oauth(
         alias=alias,
         make_default=make_default,
         timeout_seconds=timeout_seconds,
+        sync_antigravity_auth_json=sync_antigravity_auth_json,
     )
 
 
 @mcp.tool(
     title="List Connected Accounts",
-    description="List all connected Google Chat accounts (safe metadata only, zero credentials).",
+    description=(
+        "List all connected Google Chat accounts with labels, default status, and active environment "
+        "auth/account source flags (safe metadata only, zero credentials)."
+    ),
     annotations=ToolAnnotations(
         title="List Connected Accounts",
         read_only_hint=True,
@@ -250,11 +259,80 @@ def setup_oauth(
     ),
 )
 def list_accounts() -> dict[str, Any]:
-    """Return all connected Google Chat accounts and the current default alias."""
+    """Return all connected Google Chat accounts (with labels & is_default) plus safe env_sources flags."""
     return {
         "default_account": store.get_default_alias(),
         "accounts": [a.safe_dict() for a in store.list_accounts()],
+        "env_sources": get_env_sources_summary(),
     }
+
+
+@mcp.tool(
+    title="Manage Connected Accounts",
+    description=(
+        "Unified multi-account manager: list accounts, set the default account, add/remove human-friendly "
+        "account labels (e.g. 'work', 'personal', 'temple'), remove an account profile, or sync your local "
+        "GCP Desktop OAuth client into Antigravity's plugin auth.json (`action='list'|'set_default'|"
+        "'add_label'|'remove_label'|'remove'|'sync_antigravity_oauth'`)."
+    ),
+    annotations=ToolAnnotations(
+        title="Manage Connected Accounts",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def manage_accounts(
+    action: str = "list",
+    account: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Manage multi-account profiles, labels, default selection, and Antigravity OAuth auth.json sync.
+
+    Args:
+        action: 'list', 'set_default', 'add_label', 'remove_label', 'remove', or 'sync_antigravity_oauth'.
+        account: Target account alias, email, or existing label (required for set_default/add_label/remove_label/remove).
+        label: Label text to add or remove (required for add_label/remove_label).
+    """
+    act = action.strip().lower()
+    if act == "list":
+        return list_accounts()
+    if act == "set_default":
+        if not account:
+            raise ValueError("action='set_default' requires `account`.")
+        prof = store.set_default_account(account)
+        return {
+            "status": "default_updated",
+            "default_account": prof.alias,
+            "account": prof.safe_dict(),
+        }
+    if act == "add_label":
+        if not account or not label:
+            raise ValueError("action='add_label' requires both `account` and `label`.")
+        prof = store.add_label(account, label)
+        return {
+            "status": "label_added",
+            "account": prof.safe_dict(),
+        }
+    if act == "remove_label":
+        if not account or not label:
+            raise ValueError("action='remove_label' requires both `account` and `label`.")
+        prof = store.remove_label(account, label)
+        return {
+            "status": "label_removed",
+            "account": prof.safe_dict(),
+        }
+    if act == "remove":
+        if not account:
+            raise ValueError("action='remove' requires `account`.")
+        return {"status": "removed", **store.remove_account(account)}
+    if act == "sync_antigravity_oauth":
+        cred_path = resolve_oauth_client_file(store)
+        return write_antigravity_oauth_auth_json(cred_path)
+    raise ValueError(
+        "Invalid action. Use 'list', 'set_default', 'add_label', 'remove_label', 'remove', or 'sync_antigravity_oauth'."
+    )
 
 
 @mcp.tool(
@@ -929,12 +1007,12 @@ def send_card_message(
     ),
 )
 def send_webhook_message(
-    webhook: str,
-    text: str,
+    webhook: str = "",
+    text: str = "",
     thread_key: str | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Send a message via a registered Incoming Webhook name (or https URL)."""
+    """Send a message via a registered Incoming Webhook name, https URL, or GCHAT_WEBHOOK_URL fallback."""
     return client.send_webhook_message(
         webhook=webhook,
         text=text,

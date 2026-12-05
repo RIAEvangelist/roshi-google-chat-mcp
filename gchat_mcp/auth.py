@@ -1,9 +1,10 @@
 """Multi-account authentication and private Incoming Webhook registry for Roshi's Google Chat MCP.
 
-Supports three account modes under one unified store:
+Supports four account modes under one unified store:
 1. `oauth` — Official Google Chat REST API v1 (Workspace User OAuth 2.0 loopback flow + auto-refresh)
 2. `service_account` — Google Chat App / Workspace Service Account RS256 JWT (with optional subject delegation)
 3. `web` — Zero-GCP Google Chat Web Session (`chat.google.com/u/{authuser}`) via persistent Chrome/Edge profile
+4. `env` — Optional environment Bearer token (`GCHAT_ACCESS_TOKEN` / `GCLI_ACCESS_TOKEN` from env or `~/.env`)
 
 SECURITY CONTRACT:
 - Never return OAuth access/refresh tokens, client secrets, service-account private keys,
@@ -51,6 +52,95 @@ DEFAULT_BOT_SCOPES = [
 ]
 
 SAPISID_COOKIE_NAMES = ("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
+ANTIGRAVITY_PLUGIN_NAME = "roshi-google-chat-mcp"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _normalize_labels(labels: list[str] | tuple[str, ...] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in labels or []:
+        cleaned = str(raw).strip()
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(cleaned)
+    return out
+
+
+def _read_dotenv_file(dotenv_path: Path | str | None = None) -> dict[str, str]:
+    """Read simple KEY=VALUE entries from ~/.env without logging or exposing raw secrets."""
+    if dotenv_path is not None:
+        path = Path(dotenv_path).expanduser()
+    else:
+        env_override = os.environ.get("ROSHI_DOTENV_PATH", "").strip()
+        path = Path(env_override).expanduser() if env_override else (Path.home() / ".env")
+    if not path.exists() or not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("export "):
+                s = s[7:].strip()
+            if "=" not in s:
+                continue
+            key, val = s.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                val = val[1:-1]
+            values[key] = val
+    except OSError:
+        return {}
+    return values
+
+
+def get_env_secret(key: str, *, dotenv_path: Path | str | None = None) -> str:
+    """Resolve a secret from os.environ first, falling back to ~/.env (never logged)."""
+    val = os.environ.get(key, "").strip()
+    if val:
+        return val
+    return _read_dotenv_file(dotenv_path).get(key, "").strip()
+
+
+def get_env_access_token(*, dotenv_path: Path | str | None = None) -> str:
+    """Return optional env Bearer token from GCHAT_ACCESS_TOKEN or GCLI_ACCESS_TOKEN (env or ~/.env)."""
+    for key in ("GCHAT_ACCESS_TOKEN", "GCLI_ACCESS_TOKEN"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    dotenv = _read_dotenv_file(dotenv_path)
+    for key in ("GCHAT_ACCESS_TOKEN", "GCLI_ACCESS_TOKEN"):
+        val = dotenv.get(key, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def get_env_webhook_url(*, dotenv_path: Path | str | None = None) -> str:
+    """Return optional default Google Chat Incoming Webhook URL from GCHAT_WEBHOOK_URL (env or ~/.env)."""
+    return get_env_secret("GCHAT_WEBHOOK_URL", dotenv_path=dotenv_path)
+
+
+def get_active_env_account() -> str:
+    """Return the active account override from ROSHI_ACCOUNT or AGY_ACCOUNT, if set."""
+    return (os.environ.get("ROSHI_ACCOUNT") or os.environ.get("AGY_ACCOUNT") or "").strip()
+
+
+def get_env_sources_summary(*, dotenv_path: Path | str | None = None) -> dict[str, Any]:
+    """Return safe, zero-secret metadata about active environment auth/account overrides."""
+    return {
+        "gchat_access_token_set": bool(get_env_access_token(dotenv_path=dotenv_path)),
+        "gchat_webhook_url_set": bool(get_env_webhook_url(dotenv_path=dotenv_path)),
+        "active_env_account": get_active_env_account() or None,
+    }
 
 
 def slugify_account(name: str) -> str:
@@ -134,7 +224,7 @@ def mask_webhook_url(url: str) -> str:
 @dataclass
 class AccountProfile:
     alias: str
-    mode: str = "oauth"  # 'oauth' | 'service_account' | 'web'
+    mode: str = "oauth"  # 'oauth' | 'service_account' | 'web' | 'env'
     email: str = ""
     authuser: int = 0
     scopes: list[str] = field(default_factory=lambda: list(DEFAULT_OAUTH_SCOPES))
@@ -145,19 +235,26 @@ class AccountProfile:
     cookies_file: str = ""
     last_verified_at: str = ""
     last_sync_at: str = ""
+    labels: list[str] = field(default_factory=list)
+    is_default: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
-    def safe_dict(self) -> dict[str, Any]:
+    def safe_dict(self, *, is_default: bool | None = None) -> dict[str, Any]:
         """Return account metadata safe to display (zero secrets)."""
+        has_token = bool(self.token_file and Path(self.token_file).exists())
+        if self.mode == "env":
+            has_token = bool(get_env_access_token())
         return {
             "alias": self.alias,
             "mode": self.mode,
             "email": self.email,
             "authuser": self.authuser,
+            "labels": list(self.labels),
+            "is_default": self.is_default if is_default is None else bool(is_default),
             "scopes": list(self.scopes),
             "subject": self.subject,
             "has_credentials": bool(self.credentials_file and Path(self.credentials_file).exists()),
-            "has_token": bool(self.token_file and Path(self.token_file).exists()),
+            "has_token": has_token,
             "has_cookies": bool(self.cookies_file and Path(self.cookies_file).exists()),
             "has_browser_profile": bool(self.profile_dir and Path(self.profile_dir).exists()),
             "last_verified_at": self.last_verified_at,
@@ -193,47 +290,125 @@ class AccountStore:
 
     def list_accounts(self) -> list[AccountProfile]:
         raw = self._load_raw()
+        default_alias = self._resolve_default_alias(raw)
         out: list[AccountProfile] = []
         for alias, info in raw.get("accounts", {}).items():
             if isinstance(info, dict):
-                out.append(self._from_dict(alias, info))
+                out.append(self._from_dict(alias, info, default_alias=default_alias))
         return out
 
-    def get_default_alias(self) -> str | None:
-        raw = self._load_raw()
+    def _resolve_default_alias(self, raw: dict[str, Any]) -> str | None:
+        accounts = raw.get("accounts", {})
         default = raw.get("default_account")
-        if default and default in raw.get("accounts", {}):
+        if default and default in accounts:
             return str(default)
-        keys = list(raw.get("accounts", {}).keys())
+        keys = list(accounts.keys())
         return keys[0] if keys else None
+
+    def get_default_alias(self) -> str | None:
+        return self._resolve_default_alias(self._load_raw())
 
     def set_default_account(self, account: str) -> AccountProfile:
         prof = self.get_account(account)
+        if prof.mode == "env":
+            raise ValueError("Cannot set the virtual 'env' token account as default.")
         raw = self._load_raw()
         raw["default_account"] = prof.alias
         self._save_raw(raw)
+        prof.is_default = True
         return prof
+
+    def add_label(self, account: str, label: str) -> AccountProfile:
+        cleaned = (label or "").strip()
+        if not cleaned:
+            raise ValueError("Label cannot be empty.")
+        prof = self.get_account(account)
+        if prof.mode == "env":
+            raise ValueError("Cannot add labels to the virtual 'env' token account.")
+        raw = self._load_raw()
+        info = raw.get("accounts", {}).get(prof.alias)
+        if not isinstance(info, dict):
+            raise LookupError(f"Unknown account {account!r}.")
+        labels = _normalize_labels([*(info.get("labels") or []), cleaned])
+        info["labels"] = labels
+        self._save_raw(raw)
+        return self._from_dict(prof.alias, info, default_alias=self._resolve_default_alias(raw))
+
+    def remove_label(self, account: str, label: str) -> AccountProfile:
+        cleaned = (label or "").strip()
+        if not cleaned:
+            raise ValueError("Label cannot be empty.")
+        prof = self.get_account(account)
+        if prof.mode == "env":
+            raise ValueError("Cannot remove labels from the virtual 'env' token account.")
+        raw = self._load_raw()
+        info = raw.get("accounts", {}).get(prof.alias)
+        if not isinstance(info, dict):
+            raise LookupError(f"Unknown account {account!r}.")
+        low = cleaned.lower()
+        labels = [lbl for lbl in _normalize_labels(info.get("labels")) if lbl.lower() != low]
+        info["labels"] = labels
+        self._save_raw(raw)
+        return self._from_dict(prof.alias, info, default_alias=self._resolve_default_alias(raw))
 
     def get_account(self, account: str | None = None) -> AccountProfile:
         raw = self._load_raw()
         accounts = raw.get("accounts", {})
+        default_alias = self._resolve_default_alias(raw)
+        env_override = get_active_env_account()
+        explicit = account.strip() if isinstance(account, str) and account.strip() else ""
+        target = explicit or env_override or default_alias
+
+        if target and target.lower() == "env":
+            if get_env_access_token():
+                return AccountProfile(alias="env", mode="env", email="", is_default=(not accounts))
+            if "env" not in accounts:
+                raise LookupError(
+                    "Environment account 'env' requested, but neither GCHAT_ACCESS_TOKEN nor "
+                    "GCLI_ACCESS_TOKEN is set in the environment or ~/.env."
+                )
+
         if not accounts:
+            if not explicit and not env_override and get_env_access_token():
+                return AccountProfile(alias="env", mode="env", email="", is_default=True)
             raise LookupError(
                 "No Google Chat accounts are connected yet. Call `connect_account(...)` "
-                "(mode='web' for zero-GCP login or mode='oauth' for Workspace REST API v1)."
+                "(mode='web' for zero-GCP login or mode='oauth' for Workspace REST API v1), "
+                "or provide GCHAT_ACCESS_TOKEN."
             )
-        target = account.strip() if account else self.get_default_alias()
+
         if not target:
             raise LookupError("No default Google Chat account configured.")
         low = target.lower()
+
+        # 1. Exact match by alias or email (case-insensitive)
         for alias, info in accounts.items():
+            if not isinstance(info, dict):
+                continue
             if alias.lower() == low or str(info.get("email", "")).lower() == low:
-                return self._from_dict(alias, info)
+                return self._from_dict(alias, info, default_alias=default_alias)
+
+        # 2. Match by label (case-insensitive)
+        for alias, info in accounts.items():
+            if not isinstance(info, dict):
+                continue
+            labels = _normalize_labels(info.get("labels"))
+            if any(lbl.lower() == low for lbl in labels):
+                return self._from_dict(alias, info, default_alias=default_alias)
+
+        # 3. Match by slugified alias
         slug = slugify_account(target)
-        if slug in accounts:
-            return self._from_dict(slug, accounts[slug])
-        available = [f"{a} ({i.get('mode')}: {i.get('email', '')})" for a, i in accounts.items()]
-        raise LookupError(f"Unknown account {account!r}. Connected accounts: {available}")
+        if slug in accounts and isinstance(accounts[slug], dict):
+            return self._from_dict(slug, accounts[slug], default_alias=default_alias)
+
+        available = [
+            f"{a} ({i.get('mode')}: {i.get('email', '')}"
+            + (f", labels={i.get('labels')}" if i.get("labels") else "")
+            + ")"
+            for a, i in accounts.items()
+            if isinstance(i, dict)
+        ]
+        raise LookupError(f"Unknown account {target!r}. Connected accounts: {available}")
 
     def upsert_account(self, profile: AccountProfile, *, make_default: bool = False) -> AccountProfile:
         raw = self._load_raw()
@@ -241,12 +416,14 @@ class AccountStore:
         slug = slugify_account(profile.alias)
         acct_dir = self.accounts_dir / slug
         acct_dir.mkdir(parents=True, exist_ok=True)
+        existing = accounts.get(slug) if isinstance(accounts.get(slug), dict) else {}
         if not profile.profile_dir:
             profile.profile_dir = str(acct_dir / "browser_profile")
         if not profile.cookies_file:
             profile.cookies_file = str(acct_dir / "cookies.json")
         if not profile.token_file:
             profile.token_file = str(acct_dir / "token.json")
+        profile.labels = _normalize_labels(profile.labels or existing.get("labels"))
         accounts[slug] = {
             "alias": slug,
             "mode": profile.mode,
@@ -260,16 +437,20 @@ class AccountStore:
             "cookies_file": profile.cookies_file,
             "last_verified_at": profile.last_verified_at,
             "last_sync_at": profile.last_sync_at,
+            "labels": list(profile.labels),
             "extra": profile.extra,
         }
         if make_default or not raw.get("default_account"):
             raw["default_account"] = slug
         self._save_raw(raw)
         profile.alias = slug
+        profile.is_default = raw.get("default_account") == slug
         return profile
 
     def remove_account(self, account: str) -> dict[str, Any]:
         prof = self.get_account(account)
+        if prof.mode == "env":
+            raise ValueError("Cannot remove the virtual 'env' token account; unset GCHAT_ACCESS_TOKEN instead.")
         raw = self._load_raw()
         raw.get("accounts", {}).pop(prof.alias, None)
         if raw.get("default_account") == prof.alias:
@@ -308,7 +489,13 @@ class AccountStore:
         except Exception:
             return []
 
-    def _from_dict(self, alias: str, info: dict[str, Any]) -> AccountProfile:
+    def _from_dict(
+        self,
+        alias: str,
+        info: dict[str, Any],
+        *,
+        default_alias: str | None = None,
+    ) -> AccountProfile:
         return AccountProfile(
             alias=alias,
             mode=str(info.get("mode", "oauth") or "oauth"),
@@ -322,6 +509,8 @@ class AccountStore:
             cookies_file=str(info.get("cookies_file", "")),
             last_verified_at=str(info.get("last_verified_at", "")),
             last_sync_at=str(info.get("last_sync_at", "")),
+            labels=_normalize_labels(info.get("labels")),
+            is_default=(alias == default_alias) if default_alias is not None else False,
             extra=dict(info.get("extra", {})) if isinstance(info.get("extra"), dict) else {},
         )
 
@@ -374,14 +563,19 @@ class AccountStore:
             if isinstance(info, dict)
         ]
 
-    def get_webhook_url(self, name_or_url: str) -> tuple[str, str]:
-        cleaned = name_or_url.strip()
+    def get_webhook_url(self, name_or_url: str | None = None) -> tuple[str, str]:
+        cleaned = (name_or_url or "").strip()
         if cleaned.startswith("https://"):
             return ("inline", cleaned)
         hooks = self._load_webhooks_raw()
-        slug = slugify_account(cleaned)
-        if slug in hooks and hooks[slug].get("url"):
-            return (slug, str(hooks[slug]["url"]))
+        if cleaned:
+            slug = slugify_account(cleaned)
+            if slug in hooks and hooks[slug].get("url"):
+                return (slug, str(hooks[slug]["url"]))
+        if not cleaned or cleaned.lower() in ("env", "default"):
+            env_url = get_env_webhook_url()
+            if env_url.startswith("https://"):
+                return ("env", env_url)
         raise LookupError(
             f"Unknown webhook {name_or_url!r}. Registered webhooks: {sorted(hooks.keys())}"
         )
@@ -479,6 +673,122 @@ def find_downloaded_oauth_json(search_dir: Path | str | None = None) -> Path | N
     return None
 
 
+def resolve_oauth_client_file(store: AccountStore, credentials_path: str | Path | None = None) -> Path:
+    """Resolve an existing local OAuth Desktop client JSON from explicit path, shared client, or OAuth account."""
+    if credentials_path:
+        p = Path(credentials_path).expanduser().resolve()
+        if not p.exists():
+            raise FileNotFoundError(f"OAuth credentials file not found: {p}")
+        return p
+    if store.shared_oauth_client_file.exists():
+        return store.shared_oauth_client_file
+    for acct in store.list_accounts():
+        if acct.mode == "oauth" and acct.credentials_file and Path(acct.credentials_file).exists():
+            return Path(acct.credentials_file)
+    raise FileNotFoundError(
+        f"No local OAuth client JSON found at {store.shared_oauth_client_file}. "
+        "Run `setup_oauth(...)` first to save your GCP Desktop OAuth client credentials."
+    )
+
+
+def write_antigravity_oauth_auth_json(
+    credentials_path_or_dict: str | Path | dict[str, Any],
+    plugin_dir: str | Path | None = None,
+    *,
+    scopes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Write a local Antigravity oauth2 `auth.json` to the installed plugin directory (never inside the git repo).
+
+    Lights up Antigravity's native `google OAUTH` multi-account Accounts tab locally using the user's
+    own GCP Desktop OAuth client credentials. Sets mode 0600 on POSIX and never echoes `clientSecret`.
+    """
+    if plugin_dir is not None:
+        target_dir = Path(plugin_dir).expanduser().resolve()
+    else:
+        env_plugin_dir = os.environ.get("ROSHI_ANTIGRAVITY_PLUGIN_DIR", "").strip()
+        if env_plugin_dir:
+            target_dir = Path(env_plugin_dir).expanduser().resolve()
+        else:
+            target_dir = (
+                Path.home() / ".gemini" / "config" / "plugins" / ANTIGRAVITY_PLUGIN_NAME
+            ).resolve()
+
+    if target_dir == _REPO_ROOT or (target_dir / ".git").exists():
+        raise ValueError(
+            "Refusing to write OAuth client secrets into a git repository directory. "
+            "Only the local installed Antigravity plugin directory is allowed."
+        )
+
+    if not target_dir.exists() or not target_dir.is_dir():
+        return {
+            "status": "skipped",
+            "reason": "antigravity_plugin_dir_not_found",
+            "plugin_dir": str(target_dir),
+        }
+
+    if isinstance(credentials_path_or_dict, dict):
+        raw = credentials_path_or_dict
+    else:
+        src = Path(credentials_path_or_dict).expanduser().resolve()
+        if not src.exists():
+            raise FileNotFoundError(f"OAuth credentials file not found: {src}")
+        raw = json.loads(src.read_text(encoding="utf-8"))
+
+    if not isinstance(raw, dict):
+        raise ValueError("OAuth credentials payload must be a JSON object.")
+    block = raw.get("installed") or raw.get("web") or raw
+    if not isinstance(block, dict):
+        raise ValueError("Invalid OAuth credentials structure.")
+
+    client_id = str(block.get("client_id", "")).strip()
+    client_secret = str(block.get("client_secret", "")).strip()
+    auth_uri = str(block.get("auth_uri") or GOOGLE_AUTH_URL).strip() or GOOGLE_AUTH_URL
+    token_uri = str(block.get("token_uri") or GOOGLE_TOKEN_URL).strip() or GOOGLE_TOKEN_URL
+    if not client_id or not client_secret:
+        raise ValueError("OAuth credentials must include both 'client_id' and 'client_secret'.")
+
+    use_scopes = list(scopes or DEFAULT_OAUTH_SCOPES)
+    auth_payload = {
+        "providers": {
+            "google": {
+                "type": "oauth2",
+                "domains": [
+                    "chat.googleapis.com",
+                    "www.googleapis.com",
+                ],
+                "clis": [
+                    ANTIGRAVITY_PLUGIN_NAME,
+                ],
+                "oauth2": {
+                    "authorizeUrl": auth_uri,
+                    "tokenUrl": token_uri,
+                    "clientId": client_id,
+                    "clientSecret": client_secret,
+                    "scopes": use_scopes,
+                },
+                "delivery": "env",
+                "env": {
+                    "GCHAT_ACCESS_TOKEN": "{access_token}",
+                },
+                "identity": {
+                    "url": "https://www.googleapis.com/oauth2/v2/userinfo",
+                    "jsonPath": "email",
+                },
+            }
+        }
+    }
+
+    target_file = target_dir / "auth.json"
+    _atomic_write_json(target_file, auth_payload)
+    return {
+        "status": "synced",
+        "path": str(target_file),
+        "provider": "google",
+        "client_id_masked": _mask_client_id(client_id),
+        "scopes": use_scopes,
+    }
+
+
 def setup_oauth_client(
     store: AccountStore,
     *,
@@ -495,6 +805,8 @@ def setup_oauth_client(
     alias: str | None = None,
     make_default: bool = False,
     timeout_seconds: int = 180,
+    sync_antigravity_auth_json: bool = True,
+    antigravity_plugin_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Create, import, or guide setup of a reusable Google Chat Desktop OAuth credentials.json.
 
@@ -590,6 +902,14 @@ def setup_oauth_client(
             "client_id_masked": _mask_client_id(cid),
             "gcloud": gcloud_result,
         }
+        if sync_antigravity_auth_json:
+            try:
+                out["antigravity_auth_json"] = write_antigravity_oauth_auth_json(
+                    saved_payload,
+                    plugin_dir=antigravity_plugin_dir,
+                )
+            except Exception as exc:
+                out["antigravity_auth_json"] = {"status": "error", "error": str(exc)}
         if connect_immediately:
             out["connection"] = oauth_login_loopback(
                 store,
@@ -811,6 +1131,14 @@ def connect_service_account(
 
 def get_valid_bearer_token(store: AccountStore, profile: AccountProfile) -> str:
     """Return a valid OAuth 2.0 Bearer access token, refreshing automatically when needed."""
+    if profile.mode == "env":
+        env_tok = get_env_access_token()
+        if env_tok:
+            return env_tok
+        raise PermissionError(
+            "Environment Bearer token (GCHAT_ACCESS_TOKEN / GCLI_ACCESS_TOKEN) is not set."
+        )
+
     tok = store.load_token(profile)
     now = int(time.time())
     if tok.get("access_token") and int(tok.get("expires_at", 0) or 0) > now + 30:

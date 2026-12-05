@@ -3,7 +3,7 @@
   "name": "io.github.RIAEvangelist/roshi-google-chat-mcp",
   "title": "Roshi's Google Chat MCP",
   "description": "Google Chat MCP: multi-account REST/Web/Webhooks, FTS5 vault, privacy lock, watch triggers & sends.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "websiteUrl": "https://riaevangelist.github.io/roshi-google-chat-mcp/",
   "repository": {
     "url": "https://github.com/RIAEvangelist/roshi-google-chat-mcp",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "roshi-google-chat-mcp",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       }

@@ -27,8 +27,11 @@ from .auth import (
     AccountStore,
     browser_login_web_session,
     connect_service_account,
+    get_env_sources_summary,
     oauth_login_loopback,
+    resolve_oauth_client_file,
     setup_oauth_client,
+    write_antigravity_oauth_auth_json,
 )
 from .client import GoogleChatClient
 from .exporter import export_space, resume_export
@@ -76,6 +79,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_so.add_argument("--connect", action="store_true", help="Immediately launch OAuth login after saving")
     p_so.add_argument("--alias", default=None)
     p_so.add_argument("--default", action="store_true", dest="make_default")
+    p_so.add_argument("--no-sync-antigravity", action="store_true", help="Do not sync local Antigravity plugin auth.json")
+
+    # accounts (unified multi-account & label management)
+    p_acct = sub.add_parser("accounts", help="Manage multi-account profiles, labels, defaults, and Antigravity auth.json")
+    acct_sub = p_acct.add_subparsers(dest="acct_cmd", required=True)
+    acct_sub.add_parser("list", help="List connected accounts, labels, defaults, and env source flags")
+    p_adef = acct_sub.add_parser("default", help="Set default Google Chat account (by alias, email, or label)")
+    p_adef.add_argument("account")
+    p_albl = acct_sub.add_parser("label", help="Add a human-friendly label to an account")
+    p_albl.add_argument("account")
+    p_albl.add_argument("label")
+    p_aulbl = acct_sub.add_parser("unlabel", help="Remove a label from an account")
+    p_aulbl.add_argument("account")
+    p_aulbl.add_argument("label")
+    p_arm = acct_sub.add_parser("remove", help="Remove an account profile")
+    p_arm.add_argument("account")
+    p_async = acct_sub.add_parser(
+        "sync-antigravity-oauth",
+        help="Sync saved GCP Desktop OAuth client into local Antigravity plugin auth.json",
+    )
+    p_async.add_argument("--credentials", default=None, help="Optional OAuth client JSON path (defaults to saved shared client)")
+    p_async.add_argument("--plugin-dir", default=None, help="Optional Antigravity plugin directory override")
 
     # spaces
     p_sp = sub.add_parser("spaces", help="List Google Chat spaces & DMs")
@@ -212,7 +237,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "auth":
         if args.auth_cmd == "list":
-            _print_json({"default": store.get_default_alias(), "accounts": [a.safe_dict() for a in store.list_accounts()]})
+            _print_json(
+                {
+                    "default_account": store.get_default_alias(),
+                    "accounts": [a.safe_dict() for a in store.list_accounts()],
+                    "env_sources": get_env_sources_summary(),
+                }
+            )
             return 0
         if args.auth_cmd == "remove":
             _print_json(store.remove_account(args.account))
@@ -232,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                     connect_immediately=args.connect,
                     alias=args.alias,
                     make_default=args.make_default,
+                    sync_antigravity_auth_json=not args.no_sync_antigravity,
                 )
             )
             return 0
@@ -260,6 +292,36 @@ def main(argv: list[str] | None = None) -> int:
                         make_default=args.make_default,
                     )
                 )
+            return 0
+
+    if args.cmd == "accounts":
+        if args.acct_cmd == "list":
+            _print_json(
+                {
+                    "default_account": store.get_default_alias(),
+                    "accounts": [a.safe_dict() for a in store.list_accounts()],
+                    "env_sources": get_env_sources_summary(),
+                }
+            )
+            return 0
+        if args.acct_cmd == "default":
+            prof = store.set_default_account(args.account)
+            _print_json({"status": "default_updated", "default_account": prof.alias, "account": prof.safe_dict()})
+            return 0
+        if args.acct_cmd == "label":
+            prof = store.add_label(args.account, args.label)
+            _print_json({"status": "label_added", "account": prof.safe_dict()})
+            return 0
+        if args.acct_cmd == "unlabel":
+            prof = store.remove_label(args.account, args.label)
+            _print_json({"status": "label_removed", "account": prof.safe_dict()})
+            return 0
+        if args.acct_cmd == "remove":
+            _print_json({"status": "removed", **store.remove_account(args.account)})
+            return 0
+        if args.acct_cmd == "sync-antigravity-oauth":
+            cred_path = resolve_oauth_client_file(store, args.credentials)
+            _print_json(write_antigravity_oauth_auth_json(cred_path, plugin_dir=args.plugin_dir))
             return 0
 
     if args.cmd == "spaces":

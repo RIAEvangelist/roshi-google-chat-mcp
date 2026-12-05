@@ -15,12 +15,35 @@ from pathlib import Path
 
 import httpx
 
-from gchat_mcp.auth import AccountProfile, AccountStore, mask_webhook_url, setup_oauth_client
+from gchat_mcp import __version__
+from gchat_mcp.auth import (
+    AccountProfile,
+    AccountStore,
+    get_env_access_token,
+    get_env_sources_summary,
+    get_env_webhook_url,
+    get_valid_bearer_token,
+    mask_webhook_url,
+    setup_oauth_client,
+    write_antigravity_oauth_auth_json,
+)
 from gchat_mcp.client import GoogleChatClient, build_card_v2
 from gchat_mcp.exporter import export_space, resume_export
 from gchat_mcp.policy import PolicyLockedError, PrivacyPolicy
 from gchat_mcp.vault import ChatVault
 from gchat_mcp.watcher import ChatWatchEngine
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+_ISOLATED_ENV_KEYS = (
+    "ROSHI_ACCOUNT",
+    "AGY_ACCOUNT",
+    "GCHAT_ACCESS_TOKEN",
+    "GCLI_ACCESS_TOKEN",
+    "GCHAT_WEBHOOK_URL",
+    "ROSHI_DOTENV_PATH",
+    "ROSHI_ANTIGRAVITY_PLUGIN_DIR",
+    "ROSHI_GCHAT_STATE_DIR",
+)
 
 
 class TestRoshiGoogleChatMCP(unittest.TestCase):
@@ -31,11 +54,22 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.vault_dir = self.root / "vault"
         self.export_dir = self.root / "exports"
 
+        self._saved_env = {k: os.environ.get(k) for k in _ISOLATED_ENV_KEYS}
+        for k in _ISOLATED_ENV_KEYS:
+            os.environ.pop(k, None)
+        os.environ["ROSHI_DOTENV_PATH"] = str(self.root / "nonexistent.env")
+        os.environ["ROSHI_ANTIGRAVITY_PLUGIN_DIR"] = str(self.root / "missing_plugin_dir")
+
         self.policy = PrivacyPolicy(path=self.state_dir / "privacy_policy.json")
         self.store = AccountStore(state_dir=self.state_dir)
         self.vault = ChatVault(vault_dir=self.vault_dir, policy=self.policy)
 
     def tearDown(self) -> None:
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self._tmp.cleanup()
 
     def _seed_sample_messages(self) -> None:
@@ -421,16 +455,18 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(out_res["due_count"], 1)
         self.assertEqual(out_res["dispatched"][0]["status"], "sent")
 
-    def test_6_mcp_server_registers_all_31_tools(self) -> None:
+    def test_6_mcp_server_registers_all_32_tools(self) -> None:
         from gchat_mcp import server
 
         tools = server.mcp._tool_manager.list_tools()
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 31)
+        self.assertEqual(len(names), 32)
         for expected in (
             "chat_doctor",
             "connect_account",
             "setup_oauth",
+            "list_accounts",
+            "manage_accounts",
             "list_spaces",
             "get_thread",
             "search_messages",
@@ -490,6 +526,307 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(res_dl["status"], "oauth_client_ready")
         self.assertEqual(res_dl["project_id"], "dl-project")
         self.assertNotIn("GOCSPX-from-downloads", json.dumps(res_dl))
+
+    def test_8_account_labels_is_default_and_env_account_lookup(self) -> None:
+        self.store.upsert_account(
+            AccountProfile(alias="acct_work", mode="oauth", email="work@sangha.org", labels=["Work", "office"]),
+            make_default=True,
+        )
+        self.store.upsert_account(
+            AccountProfile(alias="acct_home", mode="web", email="personal@gmail.com"),
+        )
+
+        # Add & deduplicate labels case-insensitively
+        updated = self.store.add_label("acct_home", "Personal")
+        self.assertEqual(updated.labels, ["Personal"])
+        self.assertFalse(updated.is_default)
+        updated2 = self.store.add_label("personal@gmail.com", "personal")  # duplicate ignoring case
+        self.assertEqual(updated2.labels, ["Personal"])
+        updated3 = self.store.add_label("Personal", "Temple")
+        self.assertEqual(updated3.labels, ["Personal", "Temple"])
+
+        # Reload from disk to verify persistence in accounts.json + safe_dict fields
+        reloaded = AccountStore(state_dir=self.state_dir)
+        listed = {a.alias: a.safe_dict() for a in reloaded.list_accounts()}
+        self.assertTrue(listed["acct_work"]["is_default"])
+        self.assertFalse(listed["acct_home"]["is_default"])
+        self.assertEqual(listed["acct_work"]["labels"], ["Work", "office"])
+        self.assertEqual(listed["acct_home"]["labels"], ["Personal", "Temple"])
+
+        # Case-insensitive lookup by alias, email, and label
+        self.assertEqual(reloaded.get_account("ACCT_WORK").alias, "acct_work")
+        self.assertEqual(reloaded.get_account("PERSONAL@GMAIL.COM").alias, "acct_home")
+        self.assertEqual(reloaded.get_account("temple").alias, "acct_home")
+        self.assertEqual(reloaded.get_account("OFFICE").alias, "acct_work")
+
+        # AGY_ACCOUNT and ROSHI_ACCOUNT precedence over default
+        os.environ["AGY_ACCOUNT"] = "temple"
+        self.assertEqual(reloaded.get_account().alias, "acct_home")
+        os.environ["ROSHI_ACCOUNT"] = "office"
+        self.assertEqual(reloaded.get_account().alias, "acct_work")
+        # Explicit argument still wins over env overrides
+        self.assertEqual(reloaded.get_account("Personal").alias, "acct_home")
+
+        os.environ.pop("ROSHI_ACCOUNT", None)
+        os.environ.pop("AGY_ACCOUNT", None)
+
+        # Remove label and confirm lookup no longer matches removed label
+        after_rm = reloaded.remove_label("acct_home", "TEMPLE")
+        self.assertEqual(after_rm.labels, ["Personal"])
+        with self.assertRaises(LookupError):
+            reloaded.get_account("temple")
+
+    def test_9_env_token_and_webhook_fallbacks_and_secret_masking(self) -> None:
+        dotenv_file = self.root / ".env"
+        dotenv_file.write_text(
+            "# Local secrets\n"
+            'GCLI_ACCESS_TOKEN="ya29.dotenv-gcli-secret-token"\n'
+            'export GCHAT_WEBHOOK_URL="https://chat.googleapis.com/v1/spaces/S9/messages?key=ENVKEY&token=ENVTOK"\n',
+            encoding="utf-8",
+        )
+        os.environ["ROSHI_DOTENV_PATH"] = str(dotenv_file)
+
+        # Fallback to ~/.env when no stored accounts exist
+        self.assertEqual(get_env_access_token(), "ya29.dotenv-gcli-secret-token")
+        self.assertIn("ENVKEY", get_env_webhook_url())
+        prof = self.store.get_account()
+        self.assertEqual(prof.alias, "env")
+        self.assertEqual(prof.mode, "env")
+        self.assertTrue(prof.safe_dict()["has_token"])
+        self.assertEqual(get_valid_bearer_token(self.store, prof), "ya29.dotenv-gcli-secret-token")
+
+        # os.environ GCHAT_ACCESS_TOKEN overrides ~/.env GCLI_ACCESS_TOKEN
+        os.environ["GCHAT_ACCESS_TOKEN"] = "ya29.live-env-bearer-secret"
+        self.assertEqual(get_env_access_token(), "ya29.live-env-bearer-secret")
+
+        # Explicit account="env" works even when stored accounts exist
+        self.store.upsert_account(AccountProfile(alias="work", mode="oauth", email="w@example.com"), make_default=True)
+        self.assertEqual(self.store.get_account().alias, "work")
+        env_prof = self.store.get_account("env")
+        self.assertEqual(env_prof.mode, "env")
+
+        # Mocked REST request works end-to-end with account="env"
+        seen_auth: list[str] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            seen_auth.append(request.headers.get("Authorization", ""))
+            return httpx.Response(200, json={"spaces": [{"name": "spaces/ENV1", "displayName": "Env Space"}]})
+
+        client = GoogleChatClient(
+            store=self.store,
+            policy=self.policy,
+            vault=self.vault,
+            http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(_handler)),
+        )
+        listed = client.list_spaces(account="env")
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(seen_auth, ["Bearer ya29.live-env-bearer-secret"])
+
+        # GCHAT_WEBHOOK_URL fallback + masking (never leak raw key/token)
+        wh_name, wh_url = self.store.get_webhook_url("")
+        self.assertEqual(wh_name, "env")
+        self.assertIn("spaces/S9", wh_url)
+        wh_preview = client.send_webhook_message("", "Hello via env webhook", dry_run=True)
+        dumped_wh = json.dumps(wh_preview)
+        self.assertNotIn("ENVKEY", dumped_wh)
+        self.assertNotIn("ENVTOK", dumped_wh)
+        self.assertIn("key=***", wh_preview["masked_url"])
+
+        # env_sources summary NEVER leaks raw tokens or webhook secrets
+        os.environ["AGY_ACCOUNT"] = "work"
+        summary = get_env_sources_summary()
+        self.assertEqual(
+            summary,
+            {
+                "gchat_access_token_set": True,
+                "gchat_webhook_url_set": True,
+                "active_env_account": "work",
+            },
+        )
+        dumped_summary = json.dumps(summary)
+        self.assertNotIn("ya29.", dumped_summary)
+        self.assertNotIn("ENVKEY", dumped_summary)
+        self.assertNotIn("ENVTOK", dumped_summary)
+
+    def test_10_write_antigravity_oauth_auth_json_and_setup_sync(self) -> None:
+        creds_dict = {
+            "installed": {
+                "client_id": "55555555-chat.apps.googleusercontent.com",
+                "client_secret": "GOCSPX-ultra-secret-oauth-val",
+                "project_id": "roshi-chat-test",
+                "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+        }
+
+        # 1) Skips cleanly when plugin dir does not exist
+        missing_dir = self.root / "no_such_plugin_dir"
+        skipped = write_antigravity_oauth_auth_json(creds_dict, plugin_dir=missing_dir)
+        self.assertEqual(skipped["status"], "skipped")
+        self.assertFalse((missing_dir / "auth.json").exists())
+
+        # 2) Refuses to write inside the git repo root
+        with self.assertRaises(ValueError):
+            write_antigravity_oauth_auth_json(creds_dict, plugin_dir=REPO_ROOT)
+
+        # 3) Writes valid Antigravity oauth2 auth.json when plugin dir exists, never echoes clientSecret
+        plugin_dir = self.root / "plugins" / "roshi-google-chat-mcp"
+        plugin_dir.mkdir(parents=True)
+        synced = write_antigravity_oauth_auth_json(creds_dict, plugin_dir=plugin_dir)
+        self.assertEqual(synced["status"], "synced")
+        self.assertNotIn("GOCSPX-ultra-secret-oauth-val", json.dumps(synced))
+
+        written = json.loads((plugin_dir / "auth.json").read_text(encoding="utf-8"))
+        google = written["providers"]["google"]
+        self.assertEqual(google["type"], "oauth2")
+        self.assertEqual(google["domains"], ["chat.googleapis.com", "www.googleapis.com"])
+        self.assertEqual(google["clis"], ["roshi-google-chat-mcp"])
+        self.assertEqual(google["delivery"], "env")
+        self.assertEqual(google["env"], {"GCHAT_ACCESS_TOKEN": "{access_token}"})
+        self.assertEqual(
+            google["identity"],
+            {"url": "https://www.googleapis.com/oauth2/v2/userinfo", "jsonPath": "email"},
+        )
+        self.assertEqual(google["oauth2"]["authorizeUrl"], "https://accounts.google.com/o/oauth2/v2/auth")
+        self.assertEqual(google["oauth2"]["tokenUrl"], "https://oauth2.googleapis.com/token")
+        self.assertEqual(google["oauth2"]["clientId"], "55555555-chat.apps.googleusercontent.com")
+        self.assertEqual(google["oauth2"]["clientSecret"], "GOCSPX-ultra-secret-oauth-val")
+        self.assertIn("https://www.googleapis.com/auth/chat.messages", google["oauth2"]["scopes"])
+
+        # 4) setup_oauth_client automatically syncs local Antigravity auth.json when plugin dir exists
+        os.environ["ROSHI_ANTIGRAVITY_PLUGIN_DIR"] = str(plugin_dir)
+        setup_res = setup_oauth_client(
+            self.store,
+            client_id="77777777-sync.apps.googleusercontent.com",
+            client_secret="GOCSPX-auto-sync-secret",
+            sync_antigravity_auth_json=True,
+        )
+        self.assertEqual(setup_res["antigravity_auth_json"]["status"], "synced")
+        self.assertNotIn("GOCSPX-auto-sync-secret", json.dumps(setup_res))
+        written2 = json.loads((plugin_dir / "auth.json").read_text(encoding="utf-8"))
+        self.assertEqual(written2["providers"]["google"]["oauth2"]["clientId"], "77777777-sync.apps.googleusercontent.com")
+
+    def test_11_manage_accounts_tool_and_cli_accounts_group(self) -> None:
+        from unittest import mock
+
+        from gchat_mcp import cli, server
+
+        plugin_dir = self.root / "agy_plugin"
+        plugin_dir.mkdir()
+        os.environ["ROSHI_ANTIGRAVITY_PLUGIN_DIR"] = str(plugin_dir)
+        os.environ["ROSHI_GCHAT_STATE_DIR"] = str(self.state_dir)
+        os.environ["GCHAT_ACCESS_TOKEN"] = "ya29.masked-in-list-accounts"
+
+        self.store.upsert_account(AccountProfile(alias="work", mode="oauth", email="work@example.com"), make_default=True)
+        self.store.upsert_account(AccountProfile(alias="personal", mode="web", email="me@gmail.com"))
+        setup_oauth_client(
+            self.store,
+            client_id="888888-mcp.apps.googleusercontent.com",
+            client_secret="GOCSPX-never-echo-me",
+            sync_antigravity_auth_json=False,
+        )
+
+        with mock.patch.object(server, "store", self.store):
+            listed = server.list_accounts()
+            self.assertEqual(listed["default_account"], "work")
+            self.assertTrue(listed["env_sources"]["gchat_access_token_set"])
+            self.assertNotIn("ya29.masked-in-list-accounts", json.dumps(listed))
+            self.assertEqual(len(listed["accounts"]), 2)
+
+            lbl_res = server.manage_accounts(action="add_label", account="personal", label="Home")
+            self.assertEqual(lbl_res["status"], "label_added")
+            self.assertEqual(lbl_res["account"]["labels"], ["Home"])
+
+            def_res = server.manage_accounts(action="set_default", account="home")
+            self.assertEqual(def_res["default_account"], "personal")
+            self.assertTrue(def_res["account"]["is_default"])
+
+            sync_res = server.manage_accounts(action="sync_antigravity_oauth")
+            self.assertEqual(sync_res["status"], "synced")
+            self.assertNotIn("GOCSPX-never-echo-me", json.dumps(sync_res))
+            self.assertTrue((plugin_dir / "auth.json").exists())
+
+            unlbl_res = server.manage_accounts(action="remove_label", account="personal", label="home")
+            self.assertEqual(unlbl_res["account"]["labels"], [])
+
+            rm_res = server.manage_accounts(action="remove", account="work")
+            self.assertEqual(rm_res["removed"], "work")
+
+            with self.assertRaises(ValueError):
+                server.manage_accounts(action="bogus")
+
+        # Exercise CLI `accounts` subcommand group cleanly against isolated ROSHI_GCHAT_STATE_DIR
+        self.store.upsert_account(AccountProfile(alias="cli_acct", mode="web", email="cli@example.com"))
+        for argv in (
+            ["accounts", "list"],
+            ["accounts", "label", "cli_acct", "ops"],
+            ["accounts", "default", "ops"],
+            ["accounts", "unlabel", "cli_acct", "ops"],
+            ["accounts", "sync-antigravity-oauth", "--plugin-dir", str(plugin_dir)],
+            ["accounts", "remove", "cli_acct"],
+        ):
+            buf = __import__("io").StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = cli.main(argv)
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertIsInstance(parsed, dict)
+            self.assertNotIn("GOCSPX-never-echo-me", buf.getvalue())
+            self.assertNotIn("ya29.masked-in-list-accounts", buf.getvalue())
+
+    def test_12_auth_json_schema_and_version_consistency(self) -> None:
+        # Validate zero-secret repo auth.json
+        auth_file = REPO_ROOT / "auth.json"
+        self.assertTrue(auth_file.exists())
+        auth_data = json.loads(auth_file.read_text(encoding="utf-8"))
+        providers = auth_data["providers"]
+        self.assertIn("google_chat_token", providers)
+        self.assertIn("google_chat_webhook", providers)
+
+        tok_p = providers["google_chat_token"]
+        self.assertEqual(tok_p["type"], "api_key")
+        self.assertTrue(tok_p["optional"])
+        self.assertEqual(tok_p["domains"], ["chat.googleapis.com", "www.googleapis.com"])
+        self.assertEqual(tok_p["delivery"], "env")
+        self.assertEqual(tok_p["env"], {"GCHAT_ACCESS_TOKEN": "{key}"})
+
+        wh_p = providers["google_chat_webhook"]
+        self.assertEqual(wh_p["type"], "api_key")
+        self.assertTrue(wh_p["optional"])
+        self.assertEqual(wh_p["domains"], ["chat.googleapis.com"])
+        self.assertEqual(wh_p["delivery"], "env")
+        self.assertEqual(wh_p["env"], {"GCHAT_WEBHOOK_URL": "{key}"})
+
+        # Ensure zero real secrets in auth.json and auth.oauth2.template.json
+        tmpl_file = REPO_ROOT / "auth.oauth2.template.json"
+        self.assertTrue(tmpl_file.exists())
+        tmpl_raw = tmpl_file.read_text(encoding="utf-8")
+        self.assertNotIn("GOCSPX-", tmpl_raw)
+        self.assertNotIn("ya29.", auth_file.read_text(encoding="utf-8"))
+        tmpl = json.loads(tmpl_raw)
+        g_oauth = tmpl["providers"]["google"]
+        self.assertEqual(g_oauth["type"], "oauth2")
+        self.assertEqual(g_oauth["domains"], ["chat.googleapis.com", "www.googleapis.com"])
+        self.assertEqual(g_oauth["clis"], ["roshi-google-chat-mcp"])
+        self.assertEqual(g_oauth["env"], {"GCHAT_ACCESS_TOKEN": "{access_token}"})
+        self.assertEqual(
+            g_oauth["identity"],
+            {"url": "https://www.googleapis.com/oauth2/v2/userinfo", "jsonPath": "email"},
+        )
+
+        # Validate v0.2.0 version consistency across manifests & package
+        self.assertEqual(__version__, "0.2.0")
+        self.assertIn('version = "0.2.0"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        for rel in (
+            "plugin.json",
+            "server.json",
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+        ):
+            manifest = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+            self.assertEqual(manifest["version"], "0.2.0", f"Version mismatch in {rel}")
+        server_manifest = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))
+        self.assertEqual(server_manifest["packages"][0]["version"], "0.2.0")
 
 
 if __name__ == "__main__":

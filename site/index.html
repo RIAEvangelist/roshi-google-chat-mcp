@@ -21,7 +21,7 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Sangha Automation</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">31 Tools</a>
+        <a href="tools.html">32 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
       </nav>
     </div>
@@ -31,17 +31,18 @@
     <section class="hero">
       <img class="hero-banner" src="assets/roshi-google-chat-mcp-header.png" alt="Roshi's Google Chat MCP Hero Banner — Roshi teaching monks with glowing emerald chat threads">
       <div class="hero-body">
-        <span class="eyebrow">Open MCP 2.x Server &middot; Antigravity &middot; Claude &middot; Codex &middot; CLI</span>
+        <span class="eyebrow">Open MCP 2.x Server &middot; Hermes &middot; Antigravity &middot; Claude &middot; Codex &middot; CLI</span>
         <h1>The Buddha of Automated Communication for Google Chat</h1>
         <p class="lead">
           Stillness across every space, DM, and thread. Connect personal Gmail or Google Workspace accounts via
           <strong>Official REST API v1</strong>, <strong>zero-GCP Web Sessions</strong>, or <strong>Incoming Webhooks</strong>
-          — backed by a crash-safe SHA-256 SQLite FTS5 vault, lockable privacy rules, and declarative watch triggers.
+          — with unified multi-account labels, <code>ROSHI_ACCOUNT</code>/<code>AGY_ACCOUNT</code> &amp; Antigravity <code>auth.json</code> support,
+          a crash-safe SHA-256 SQLite FTS5 vault, lockable privacy rules, and declarative watch triggers.
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="cli.html">Install &amp; Setup</a>
           <a class="btn" href="workflows.html">Sangha Automations</a>
-          <a class="btn" href="tools.html">All 31 MCP Tools</a>
+          <a class="btn" href="tools.html">All 32 MCP Tools</a>
         </div>
       </div>
     </section>
@@ -60,8 +61,8 @@
         <p>Non-destructive edit history and remote deletion preservation, strict ignore lists, Luhn-validated PII redaction, and CLI-only lock mode.</p>
       </a>
       <a class="card" href="tools.html">
-        <h3>31 MCP Tools Reference &rarr;</h3>
-        <p>Filterable reference covering diagnostics, auth, spaces, threads, FTS5 search, resumable exports, Cards v2, privacy, and automation.</p>
+        <h3>32 MCP Tools Reference &rarr;</h3>
+        <p>Filterable reference covering diagnostics, multi-account labels &amp; <code>auth.json</code>, spaces, threads, FTS5 search, resumable exports, Cards v2, privacy, and automation.</p>
       </a>
     </section>
 
@@ -69,12 +70,21 @@
       <h2>Quick Install</h2>
       <div class="tabs" role="tablist">
         <button class="tab-btn" role="tab" aria-selected="true" data-install-tab="antigravity">Antigravity</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="hermes">Hermes / Open-Source</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="uvx">Claude / Cursor / uvx</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="codex">OpenAI Codex</button>
       </div>
       <div class="code-box" data-install-panel="antigravity">
         <button class="copy-btn" data-copy-target="#cmd-agy">Copy</button>
         <pre><code id="cmd-agy">agy plugin install RIAEvangelist/roshi-google-chat-mcp</code></pre>
+      </div>
+      <div class="code-box" data-install-panel="hermes" hidden>
+        <button class="copy-btn" data-copy-target="#cmd-hermes">Copy</button>
+        <pre><code id="cmd-hermes"># Hermes config.yaml (or any local open-source MCP host)
+mcp_servers:
+  roshi-google-chat-mcp:
+    command: python
+    args: ["bootstrap_mcp.py"]</code></pre>
       </div>
       <div class="code-box" data-install-panel="uvx" hidden>
         <button class="copy-btn" data-copy-target="#cmd-uvx">Copy</button>

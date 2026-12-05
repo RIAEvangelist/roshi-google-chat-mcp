@@ -1,0 +1,35 @@
+{
+  "providers": {
+    "google": {
+      "type": "oauth2",
+      "domains": [
+        "chat.googleapis.com",
+        "www.googleapis.com"
+      ],
+      "clis": [
+        "roshi-google-chat-mcp"
+      ],
+      "oauth2": {
+        "authorizeUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+        "tokenUrl": "https://oauth2.googleapis.com/token",
+        "clientId": "YOUR_DESKTOP_CLIENT_ID.apps.googleusercontent.com",
+        "clientSecret": "YOUR_DESKTOP_CLIENT_SECRET",
+        "scopes": [
+          "https://www.googleapis.com/auth/chat.spaces",
+          "https://www.googleapis.com/auth/chat.messages",
+          "https://www.googleapis.com/auth/chat.memberships.readonly",
+          "https://www.googleapis.com/auth/chat.users.readstate",
+          "https://www.googleapis.com/auth/userinfo.email"
+        ]
+      },
+      "delivery": "env",
+      "env": {
+        "GCHAT_ACCESS_TOKEN": "{access_token}"
+      },
+      "identity": {
+        "url": "https://www.googleapis.com/oauth2/v2/userinfo",
+        "jsonPath": "email"
+      }
+    }
+  }
+}

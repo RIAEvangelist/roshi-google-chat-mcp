@@ -16,15 +16,15 @@
 <p align="center">
   <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/"><strong>Documentation Site</strong></a> &middot;
   <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/workflows.html"><strong>Sangha Watch Workflows</strong></a> &middot;
-  <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/tools.html"><strong>31 MCP Tools Reference</strong></a> &middot;
+  <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/tools.html"><strong>32 MCP Tools Reference</strong></a> &middot;
   <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp"><strong>GitHub Repository</strong></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-00897B" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-00897B" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-12d9c4?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/MCP-2.x%20stdio-12d9c4" alt="MCP 2.x stdio">
-  <img src="https://img.shields.io/badge/Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-00897B" alt="Multi-AI Plugin">
+  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-00897B" alt="Multi-AI Plugin">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3A76F0" alt="Cross-platform">
   <img src="https://img.shields.io/badge/license-MIT-F5A623" alt="MIT License">
 </p>
@@ -41,6 +41,10 @@
   1. **`oauth` (Official Google Chat REST API v1)**: Full Workspace access—spaces, DMs, threads, members, reactions, binary media upload/download, interactive Cards v2, and read state—with automatic PKCE OAuth 2.0 refresh.
   2. **`web` (Zero-GCP Persistent Chrome/Edge Session)**: Works on **personal `@gmail.com` AND Workspace** accounts with zero Google Cloud Console setup, using an isolated browser profile at `~/.roshi-google-chat-mcp/accounts/<alias>/browser_profile`.
   3. **`service_account` & Incoming Webhooks**: Chat App / Workspace delegated service accounts (RS256 JWT) plus a private named registry of **Incoming Webhooks** for zero-OAuth space announcements and alerts.
+- **Unified Multi-Account Management, Labels & Antigravity `auth.json`**:
+  - Tag accounts with human-friendly **labels** (`work`, `personal`, `temple`) via `manage_accounts` or `roshi-gchat-cli accounts label <acct> <label>` and resolve accounts by alias, email, or label (case-insensitive).
+  - Switch the active account per-command or per-host via `ROSHI_ACCOUNT` or Antigravity's `AGY_ACCOUNT` — plus optional `GCHAT_ACCESS_TOKEN` / `GCLI_ACCESS_TOKEN` (`account="env"`) and `GCHAT_WEBHOOK_URL` fallbacks (from env or `~/.env`) for Hermes, open-source stacks, CI, and Antigravity's `auth.json`.
+  - Ships a zero-secret [`auth.json`](./auth.json) (optional `google_chat_token` & `google_chat_webhook`) and [`auth.oauth2.template.json`](./auth.oauth2.template.json); running `setup_oauth` automatically syncs your local GCP Desktop OAuth JSON into `~/.gemini/config/plugins/roshi-google-chat-mcp/auth.json` (`0600` on POSIX, never inside git) to light up Antigravity's native multi-account OAuth Accounts tab.
 - **SHA-256 SQLite FTS5 Vault + Non-Destructive Edit & Delete Shield**:
   - Syncs spaces, threads, members, and SHA-256 hashed attachments into `~/RoshiGoogleChat/vault.db` (plus full **Google Takeout** import!).
   - If a message is **edited** or **deleted remotely** in Google Chat, the vault never destroys the original—it preserves `original_text`, appends `edit_history`, stamps `deleted_remotely_at`, and can fire a watch alert.
@@ -61,7 +65,7 @@
 agy plugin install RIAEvangelist/roshi-google-chat-mcp
 ```
 
-Installs **all 31 MCP tools**, the **`roshi-google-chat-mcp` skill**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically on first launch via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
+Installs **all 32 MCP tools**, the **`roshi-google-chat-mcp` skill**, zero-secret **`auth.json`**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically on first launch via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
 
 ### Windows / macOS / Linux (local clone)
 
@@ -94,11 +98,11 @@ cd roshi-google-chat-mcp
 
 ---
 
-## MCP Tool Surface (31 Tools)
+## MCP Tool Surface (32 Tools)
 
 | Category | Tools |
 | --- | --- |
-| **Diagnostics, Auth & Webhooks** | `chat_doctor`, `connect_account`, `setup_oauth`, `list_accounts`, `manage_webhooks` |
+| **Diagnostics, Auth & Webhooks** | `chat_doctor`, `connect_account`, `setup_oauth`, `list_accounts`, `manage_accounts`, `manage_webhooks` |
 | **Spaces, Members & Read State** | `list_spaces`, `get_space`, `list_members`, `create_space`, `manage_read_state` |
 | **Read, Thread, Search & Digest** | `get_messages`, `get_thread`, `search_messages`, `get_unread_digest`, `extract_attachment` |
 | **Vault Sync, Takeout & Export** | `sync_spaces`, `import_takeout`, `export_space`, `resume_export` |
@@ -116,6 +120,14 @@ cd roshi-google-chat-mcp
 .\gchat-tool.ps1 auth login --alias personal --mode web
 .\gchat-tool.ps1 auth setup-oauth --enable-gcloud --open-console
 .\gchat-tool.ps1 auth setup-oauth --from-downloads --connect --alias work
+
+# Multi-account labels, defaults & Antigravity OAuth auth.json sync (works in Hermes, open-source shells & CI)
+.\gchat-tool.ps1 accounts list
+.\gchat-tool.ps1 accounts label work primary
+.\gchat-tool.ps1 accounts default primary
+.\gchat-tool.ps1 accounts unlabel work primary
+.\gchat-tool.ps1 accounts sync-antigravity-oauth
+# Or select an account per-command via ROSHI_ACCOUNT / AGY_ACCOUNT (or GCHAT_ACCESS_TOKEN for env mode)
 
 # Sync, search with ±2 context, digest, and export
 .\gchat-tool.ps1 sync --all

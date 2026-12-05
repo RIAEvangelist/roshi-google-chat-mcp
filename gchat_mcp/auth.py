@@ -176,6 +176,7 @@ class AccountStore:
         self.accounts_file = self.state_dir / "accounts.json"
         self.accounts_dir = self.state_dir / "accounts"
         self.webhooks_file = self.state_dir / "webhooks.json"
+        self.shared_oauth_client_file = self.state_dir / "oauth_client.json"
 
     def _load_raw(self) -> dict[str, Any]:
         if self.accounts_file.exists():
@@ -429,10 +430,201 @@ def _fetch_userinfo_email(access_token: str, timeout: float = 15.0) -> str:
     return ""
 
 
+def _mask_client_id(client_id: str) -> str:
+    s = client_id.strip()
+    if len(s) <= 14:
+        return s[:4] + "..." if len(s) > 4 else "***"
+    return f"{s[:8]}...{s[-12:]}"
+
+
+def _parse_oauth_json_file(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        block = raw.get("installed") or raw.get("web") or raw
+        if not isinstance(block, dict):
+            return None
+        cid = str(block.get("client_id", "")).strip()
+        if not cid or ".apps.googleusercontent.com" not in cid:
+            # Accept non-standard test IDs only if client_secret is also present under installed/web
+            if not (cid and ("installed" in raw or "web" in raw)):
+                return None
+        return raw
+    except Exception:
+        return None
+
+
+def find_downloaded_oauth_json(search_dir: Path | str | None = None) -> Path | None:
+    """Find the most recently modified Google OAuth desktop JSON in Downloads."""
+    root = Path(search_dir).expanduser() if search_dir else (Path.home() / "Downloads")
+    if not root.exists():
+        return None
+    candidates: list[Path] = []
+    for pat in ("client_secret_*.json", "*oauth*.json", "credentials*.json"):
+        for p in root.glob(pat):
+            if p.is_file():
+                candidates.append(p)
+    # Deduplicate and sort newest first
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for c in sorted(candidates, key=lambda x: x.stat().st_mtime, reverse=True):
+        resolved = c.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(c)
+    for cand in unique:
+        if _parse_oauth_json_file(cand) is not None:
+            return cand
+    return None
+
+
+def setup_oauth_client(
+    store: AccountStore,
+    *,
+    credentials_path: str | Path | None = None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
+    project_id: str = "",
+    import_from_downloads: bool = False,
+    downloads_dir: str | Path | None = None,
+    enable_api_with_gcloud: bool = False,
+    gcp_project: str | None = None,
+    open_console: bool = False,
+    connect_immediately: bool = False,
+    alias: str | None = None,
+    make_default: bool = False,
+    timeout_seconds: int = 180,
+) -> dict[str, Any]:
+    """Create, import, or guide setup of a reusable Google Chat Desktop OAuth credentials.json.
+
+    Saves the validated Desktop OAuth JSON privately to `~/.roshi-google-chat-mcp/oauth_client.json`
+    (0600 on POSIX) so any Workspace account can sign in with `connect_account(mode='oauth')`
+    without re-supplying `credentials_path`. Never echoes `client_secret`.
+    """
+    import subprocess
+
+    gcloud_bin = shutil.which("gcloud")
+    gcloud_result: dict[str, Any] | None = None
+    active_project = (gcp_project or project_id or "").strip()
+
+    if enable_api_with_gcloud:
+        if not gcloud_bin:
+            gcloud_result = {"status": "gcloud_not_found"}
+        else:
+            if not active_project:
+                try:
+                    proj_proc = subprocess.run(
+                        [gcloud_bin, "config", "get-value", "project"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    cand_proj = proj_proc.stdout.strip()
+                    if cand_proj and cand_proj != "(unset)":
+                        active_project = cand_proj
+                except Exception:
+                    pass
+            cmd = [gcloud_bin, "services", "enable", "chat.googleapis.com"]
+            if active_project:
+                cmd.extend(["--project", active_project])
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                gcloud_result = {
+                    "status": "enabled" if proc.returncode == 0 else "failed",
+                    "project": active_project,
+                    "returncode": proc.returncode,
+                    "stderr": proc.stderr.strip()[:300],
+                }
+            except Exception as exc:
+                gcloud_result = {"status": "error", "error": str(exc)}
+
+    saved_payload: dict[str, Any] | None = None
+    source_used = ""
+
+    if client_id and client_secret:
+        saved_payload = {
+            "installed": {
+                "client_id": client_id.strip(),
+                "project_id": active_project or "roshi-google-chat-mcp",
+                "auth_uri": GOOGLE_AUTH_URL,
+                "token_uri": GOOGLE_TOKEN_URL,
+                "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+                "client_secret": client_secret.strip(),
+                "redirect_uris": ["http://localhost", "http://127.0.0.1"],
+            }
+        }
+        source_used = "client_id_and_secret"
+    elif credentials_path:
+        src = Path(credentials_path).expanduser().resolve()
+        if not src.exists():
+            raise FileNotFoundError(f"Credentials file not found: {src}")
+        parsed = _parse_oauth_json_file(src)
+        if parsed is None:
+            raise ValueError(f"File {src} is not a valid Google OAuth client JSON.")
+        saved_payload = parsed
+        source_used = str(src)
+    elif import_from_downloads:
+        found = find_downloaded_oauth_json(downloads_dir)
+        if found is not None:
+            saved_payload = _parse_oauth_json_file(found)
+            source_used = str(found)
+
+    proj_qs = f"?project={urllib.parse.quote(active_project)}" if active_project else ""
+    console_urls = {
+        "enable_chat_api": f"https://console.cloud.google.com/apis/library/chat.googleapis.com{proj_qs}",
+        "oauth_consent_screen": f"https://console.cloud.google.com/apis/credentials/consent{proj_qs}",
+        "create_oauth_client": f"https://console.cloud.google.com/apis/credentials/oauthclient{proj_qs}",
+    }
+
+    if saved_payload is not None:
+        _atomic_write_json(store.shared_oauth_client_file, saved_payload)
+        block = saved_payload.get("installed") or saved_payload.get("web") or saved_payload
+        cid = str(block.get("client_id", ""))
+        pid = str(block.get("project_id", active_project))
+        out: dict[str, Any] = {
+            "status": "oauth_client_ready",
+            "source": source_used,
+            "saved_path": str(store.shared_oauth_client_file),
+            "project_id": pid,
+            "client_id_masked": _mask_client_id(cid),
+            "gcloud": gcloud_result,
+        }
+        if connect_immediately:
+            out["connection"] = oauth_login_loopback(
+                store,
+                credentials_path=store.shared_oauth_client_file,
+                alias=alias,
+                make_default=make_default,
+                timeout_seconds=timeout_seconds,
+            )
+        return out
+
+    if open_console:
+        webbrowser.open(console_urls["enable_chat_api"])
+        webbrowser.open(console_urls["create_oauth_client"])
+
+    return {
+        "status": "needs_oauth_client",
+        "has_shared_oauth_client": store.shared_oauth_client_file.exists(),
+        "shared_oauth_client_path": str(store.shared_oauth_client_file),
+        "gcloud_installed": bool(gcloud_bin),
+        "gcloud": gcloud_result,
+        "console_urls": console_urls,
+        "opened_in_browser": bool(open_console),
+        "next_steps": [
+            "1. Enable Google Chat API (open `enable_chat_api` or pass `enable_api_with_gcloud=True`).",
+            "2. Configure OAuth Consent Screen if not yet set up (`oauth_consent_screen`), adding your email as a test user (or Internal for Workspace).",
+            "3. Open `create_oauth_client`, choose Application type = 'Desktop app', create it, and click 'Download JSON' (or copy Client ID + Client Secret).",
+            "4. Call `setup_oauth(import_from_downloads=True, connect_immediately=True)` — OR pass `client_id` & `client_secret` directly to `setup_oauth(...)`.",
+        ],
+    }
+
+
 def oauth_login_loopback(
     store: AccountStore,
     *,
-    credentials_path: str | Path,
+    credentials_path: str | Path | None = None,
     alias: str | None = None,
     scopes: list[str] | None = None,
     port: int = 0,
@@ -440,10 +632,26 @@ def oauth_login_loopback(
     make_default: bool = False,
 ) -> dict[str, Any]:
     """Run an OAuth 2.0 loopback browser flow with PKCE and store credentials privately."""
-    src_cred = Path(credentials_path).expanduser().resolve()
+    if credentials_path:
+        src_cred = Path(credentials_path).expanduser().resolve()
+    elif store.shared_oauth_client_file.exists():
+        src_cred = store.shared_oauth_client_file
+    else:
+        raise FileNotFoundError(
+            "No OAuth credentials file provided and no shared client found at "
+            f"{store.shared_oauth_client_file}. Run `setup_oauth(open_console=True)` first, "
+            "or use `connect_account(mode='web')` for zero-GCP login."
+        )
     if not src_cred.exists():
         raise FileNotFoundError(f"OAuth credentials file not found: {src_cred}")
     cfg = _load_oauth_client_config(src_cred)
+    # Persist a shared copy so future Workspace accounts don't need to re-pass credentials_path
+    if src_cred != store.shared_oauth_client_file:
+        try:
+            raw_cred = json.loads(src_cred.read_text(encoding="utf-8"))
+            _atomic_write_json(store.shared_oauth_client_file, raw_cred)
+        except Exception:
+            pass
     use_scopes = list(scopes or DEFAULT_OAUTH_SCOPES)
 
     state_token = secrets.token_urlsafe(24)

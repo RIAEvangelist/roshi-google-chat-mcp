@@ -28,6 +28,7 @@ from .auth import (
     browser_login_web_session,
     connect_service_account,
     oauth_login_loopback,
+    setup_oauth_client,
 )
 from .client import GoogleChatClient
 from .exporter import export_space, resume_export
@@ -64,6 +65,17 @@ def build_parser() -> argparse.ArgumentParser:
     auth_sub.add_parser("list", help="List connected accounts")
     p_rm = auth_sub.add_parser("remove", help="Remove an account profile")
     p_rm.add_argument("account")
+    p_so = auth_sub.add_parser("setup-oauth", help="Create/import reusable Google Chat OAuth credentials.json")
+    p_so.add_argument("--credentials", default=None, help="Existing Google OAuth JSON path to save")
+    p_so.add_argument("--client-id", default=None)
+    p_so.add_argument("--client-secret", default=None)
+    p_so.add_argument("--project", default="", help="GCP project ID")
+    p_so.add_argument("--from-downloads", action="store_true", help="Auto-detect client_secret_*.json in ~/Downloads")
+    p_so.add_argument("--enable-gcloud", action="store_true", help="Enable chat.googleapis.com via gcloud CLI")
+    p_so.add_argument("--open-console", action="store_true", help="Open Cloud Console OAuth creation pages")
+    p_so.add_argument("--connect", action="store_true", help="Immediately launch OAuth login after saving")
+    p_so.add_argument("--alias", default=None)
+    p_so.add_argument("--default", action="store_true", dest="make_default")
 
     # spaces
     p_sp = sub.add_parser("spaces", help="List Google Chat spaces & DMs")
@@ -205,6 +217,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.auth_cmd == "remove":
             _print_json(store.remove_account(args.account))
             return 0
+        if args.auth_cmd == "setup-oauth":
+            _print_json(
+                setup_oauth_client(
+                    store,
+                    credentials_path=args.credentials,
+                    client_id=args.client_id,
+                    client_secret=args.client_secret,
+                    project_id=args.project,
+                    import_from_downloads=args.from_downloads,
+                    enable_api_with_gcloud=args.enable_gcloud,
+                    gcp_project=args.project or None,
+                    open_console=args.open_console,
+                    connect_immediately=args.connect,
+                    alias=args.alias,
+                    make_default=args.make_default,
+                )
+            )
+            return 0
         if args.auth_cmd == "login":
             if args.mode == "web":
                 _print_json(
@@ -213,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
             elif args.mode == "oauth":
-                if not args.credentials:
-                    parser.error("--credentials is required for --mode oauth")
                 _print_json(
                     oauth_login_loopback(
                         store, credentials_path=args.credentials, alias=args.alias, make_default=args.make_default

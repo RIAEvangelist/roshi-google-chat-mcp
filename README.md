@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/"><strong>Documentation Site</strong></a> &middot;
   <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/workflows.html"><strong>Sangha Watch Workflows</strong></a> &middot;
-  <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/tools.html"><strong>30 MCP Tools Reference</strong></a> &middot;
+  <a href="https://riaevangelist.github.io/roshi-google-chat-mcp/tools.html"><strong>31 MCP Tools Reference</strong></a> &middot;
   <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp"><strong>GitHub Repository</strong></a>
 </p>
 
@@ -61,7 +61,7 @@
 agy plugin install RIAEvangelist/roshi-google-chat-mcp
 ```
 
-Installs **all 30 MCP tools**, the **`roshi-google-chat-mcp` skill**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically on first launch via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
+Installs **all 31 MCP tools**, the **`roshi-google-chat-mcp` skill**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically on first launch via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
 
 ### Windows / macOS / Linux (local clone)
 
@@ -94,11 +94,11 @@ cd roshi-google-chat-mcp
 
 ---
 
-## MCP Tool Surface (30 Tools)
+## MCP Tool Surface (31 Tools)
 
 | Category | Tools |
 | --- | --- |
-| **Diagnostics, Auth & Webhooks** | `chat_doctor`, `connect_account`, `list_accounts`, `manage_webhooks` |
+| **Diagnostics, Auth & Webhooks** | `chat_doctor`, `connect_account`, `setup_oauth`, `list_accounts`, `manage_webhooks` |
 | **Spaces, Members & Read State** | `list_spaces`, `get_space`, `list_members`, `create_space`, `manage_read_state` |
 | **Read, Thread, Search & Digest** | `get_messages`, `get_thread`, `search_messages`, `get_unread_digest`, `extract_attachment` |
 | **Vault Sync, Takeout & Export** | `sync_spaces`, `import_takeout`, `export_space`, `resume_export` |
@@ -114,7 +114,8 @@ cd roshi-google-chat-mcp
 # Diagnostics & connect accounts
 .\gchat-tool.ps1 doctor
 .\gchat-tool.ps1 auth login --alias personal --mode web
-.\gchat-tool.ps1 auth login --alias work --mode oauth --credentials "C:\path\to\credentials.json"
+.\gchat-tool.ps1 auth setup-oauth --enable-gcloud --open-console
+.\gchat-tool.ps1 auth setup-oauth --from-downloads --connect --alias work
 
 # Sync, search with ±2 context, digest, and export
 .\gchat-tool.ps1 sync --all

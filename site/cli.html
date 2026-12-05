@@ -18,7 +18,7 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Sangha Automation</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">30 Tools</a>
+        <a href="tools.html">31 Tools</a>
         <a href="cli.html" aria-current="page">CLI &amp; Setup</a>
       </nav>
     </div>
@@ -38,8 +38,9 @@
       </div>
       <div class="card">
         <h3>Workspace OAuth 2.0 (Full REST API v1)</h3>
-        <pre><code>.\gchat-tool.ps1 auth login --alias work --mode oauth --credentials credentials.json</code></pre>
-        <p>Runs a local PKCE loopback flow and automatically refreshes access tokens for full spaces, threads, reactions, Cards v2, and binary media support.</p>
+        <pre><code>.\gchat-tool.ps1 auth setup-oauth --enable-gcloud --open-console
+.\gchat-tool.ps1 auth setup-oauth --from-downloads --connect --alias work</code></pre>
+        <p>Creates a reusable <code>oauth_client.json</code> once, then connects unlimited Workspace accounts with automatic PKCE token refresh.</p>
       </div>
       <div class="card">
         <h3>Service Account / Chat Bot</h3>

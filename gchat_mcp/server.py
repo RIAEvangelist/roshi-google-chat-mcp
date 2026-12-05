@@ -27,6 +27,7 @@ from .auth import (
     connect_service_account,
     detect_system_browser_channel,
     oauth_login_loopback,
+    setup_oauth_client,
 )
 from .client import GoogleChatClient, build_card_v2
 from .exporter import export_space as run_export_space
@@ -93,6 +94,8 @@ def chat_doctor() -> dict[str, Any]:
         "browser_channel": channel,
         "browser_path": browser_path,
         "playwright_installed": playwright_ok,
+        "gcloud_installed": bool(shutil.which("gcloud")),
+        "has_shared_oauth_client": store.shared_oauth_client_file.exists(),
         "default_account": store.get_default_alias(),
         "accounts": [a.safe_dict() for a in store.list_accounts()],
         "webhooks": store.list_webhooks(),
@@ -162,8 +165,6 @@ def connect_account(
             make_default=make_default,
         )
     if m == "oauth":
-        if not credentials_path:
-            raise ValueError("mode='oauth' requires `credentials_path` pointing to your Google OAuth desktop JSON.")
         return oauth_login_loopback(
             store,
             credentials_path=credentials_path,
@@ -184,6 +185,57 @@ def connect_account(
             make_default=make_default,
         )
     raise ValueError("Invalid mode. Use 'web', 'oauth', or 'service_account'.")
+
+
+@mcp.tool(
+    title="Setup OAuth Credentials Helper",
+    description=(
+        "Create, auto-import from Downloads, or guide Google Cloud Console setup for a reusable "
+        "Google Chat Desktop OAuth credentials.json (~/.roshi-google-chat-mcp/oauth_client.json). "
+        "Supports enabling chat.googleapis.com via gcloud, opening the exact Cloud Console pages, "
+        "importing client_secret_*.json from ~/Downloads, writing credentials.json from client_id + "
+        "client_secret, and optionally launching OAuth sign-in immediately."
+    ),
+    annotations=ToolAnnotations(
+        title="Setup OAuth Credentials Helper",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)
+def setup_oauth(
+    credentials_path: str | None = None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
+    project_id: str = "",
+    import_from_downloads: bool = False,
+    downloads_dir: str | None = None,
+    enable_api_with_gcloud: bool = False,
+    gcp_project: str | None = None,
+    open_console: bool = False,
+    connect_immediately: bool = False,
+    alias: str | None = None,
+    make_default: bool = False,
+    timeout_seconds: int = 180,
+) -> dict[str, Any]:
+    """Create or import a reusable Google Chat OAuth Desktop client JSON (zero secret leakage)."""
+    return setup_oauth_client(
+        store,
+        credentials_path=credentials_path,
+        client_id=client_id,
+        client_secret=client_secret,
+        project_id=project_id,
+        import_from_downloads=import_from_downloads,
+        downloads_dir=downloads_dir,
+        enable_api_with_gcloud=enable_api_with_gcloud,
+        gcp_project=gcp_project,
+        open_console=open_console,
+        connect_immediately=connect_immediately,
+        alias=alias,
+        make_default=make_default,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 @mcp.tool(

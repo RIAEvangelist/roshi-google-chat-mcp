@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 
-from gchat_mcp.auth import AccountProfile, AccountStore, mask_webhook_url
+from gchat_mcp.auth import AccountProfile, AccountStore, mask_webhook_url, setup_oauth_client
 from gchat_mcp.client import GoogleChatClient, build_card_v2
 from gchat_mcp.exporter import export_space, resume_export
 from gchat_mcp.policy import PolicyLockedError, PrivacyPolicy
@@ -421,15 +421,16 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(out_res["due_count"], 1)
         self.assertEqual(out_res["dispatched"][0]["status"], "sent")
 
-    def test_6_mcp_server_registers_all_30_tools(self) -> None:
+    def test_6_mcp_server_registers_all_31_tools(self) -> None:
         from gchat_mcp import server
 
         tools = server.mcp._tool_manager.list_tools()
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 30)
+        self.assertEqual(len(names), 31)
         for expected in (
             "chat_doctor",
             "connect_account",
+            "setup_oauth",
             "list_spaces",
             "get_thread",
             "search_messages",
@@ -447,6 +448,48 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             "manage_scheduled_messages",
         ):
             self.assertIn(expected, names)
+
+    def test_7_setup_oauth_client_and_downloads_autodetect(self) -> None:
+        # 1) Guided status when nothing is configured yet
+        guide = setup_oauth_client(self.store)
+        self.assertEqual(guide["status"], "needs_oauth_client")
+        self.assertIn("create_oauth_client", guide["console_urls"])
+
+        # 2) Synthesize credentials.json directly from client_id + client_secret (zero secret leakage!)
+        res = setup_oauth_client(
+            self.store,
+            client_id="1234567890-abcdef.apps.googleusercontent.com",
+            client_secret="GOCSPX-top-secret-value-999",
+            project_id="my-sangha-project",
+        )
+        self.assertEqual(res["status"], "oauth_client_ready")
+        self.assertNotIn("GOCSPX-top-secret-value-999", json.dumps(res))
+        self.assertTrue(self.store.shared_oauth_client_file.exists())
+        saved = json.loads(self.store.shared_oauth_client_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["installed"]["client_id"], "1234567890-abcdef.apps.googleusercontent.com")
+        self.assertEqual(saved["installed"]["project_id"], "my-sangha-project")
+
+        # 3) Auto-detect client_secret_*.json from Downloads directory
+        dl_dir = self.root / "Downloads"
+        dl_dir.mkdir()
+        dl_file = dl_dir / "client_secret_999999.apps.googleusercontent.com.json"
+        dl_file.write_text(
+            json.dumps(
+                {
+                    "installed": {
+                        "client_id": "999999-xyz.apps.googleusercontent.com",
+                        "client_secret": "GOCSPX-from-downloads",
+                        "project_id": "dl-project",
+                        "token_uri": "https://oauth2.googleapis.com/token",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_dl = setup_oauth_client(self.store, import_from_downloads=True, downloads_dir=dl_dir)
+        self.assertEqual(res_dl["status"], "oauth_client_ready")
+        self.assertEqual(res_dl["project_id"], "dl-project")
+        self.assertNotIn("GOCSPX-from-downloads", json.dumps(res_dl))
 
 
 if __name__ == "__main__":

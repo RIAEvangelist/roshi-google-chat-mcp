@@ -23,11 +23,25 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.2.0-00897B" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-12d9c4?logo=python&logoColor=white" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/MCP-2.x%20stdio-12d9c4" alt="MCP 2.x stdio">
-  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-00897B" alt="Multi-AI Plugin">
+  <img src="https://img.shields.io/badge/MCP-2.x%20stdio%20%2B%20HTTP-12d9c4" alt="MCP 2.x stdio + HTTP">
+  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20VS%20Code-plugin-00897B" alt="Multi-AI Plugin">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3A76F0" alt="Cross-platform">
   <img src="https://img.shields.io/badge/license-MIT-F5A623" alt="MIT License">
 </p>
+
+<p align="center">
+  <strong>Directories &amp; Registries:</strong>
+  <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp/releases"><strong>GitHub Releases</strong></a> &middot;
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-chat-mcp"><strong>Glama Directory</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-chat-mcp">
+    <img width="380" height="200" src="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-chat-mcp/badge" alt="Roshi's Google Chat MCP on Glama" />
+  </a>
+</p>
+
+> **100% Local-First Software:** Installed and run locally on **your own machine, device, or private server** — never a cloud SaaS. All data, vaults, and credentials remain on hardware you control (defaults to `local_only`; optional Bearer-authenticated Intranet/LAN hosting is opt-in).
 
 ---
 
@@ -197,3 +211,19 @@ MIT — see [LICENSE](./LICENSE).
   }
   ```
 - **Official MCP Registry / GitHub MCP Registry / PyPI:** `io.github.RIAEvangelist/roshi-google-chat-mcp` (`pip install roshi-google-chat-mcp`)
+
+### Local-Only / Intranet (LAN) Hosting & Sanctuary Status Dashboard (`https://roshi.chat.local/`)
+
+- **Local-Only by Default:** Runs over `stdio` MCP by default with hosting locked strictly to `local_only` (`127.0.0.1`).
+- **Sanctuary Status & Hosting Dashboard:** Visit `https://roshi.chat.local/` (or manage from [Roshi Server Manager](https://roshi.servers.local/)) to view safe account/privacy/vault readiness, toggle **Local Only / Intranet (LAN)** access, reveal/rotate the Bearer token (`rsh_...`, local loopback reveal only), and view multi-device connect instructions.
+- **MCP Tool:** `manage_hosting(action="status"|"enable_intranet"|"disable_intranet"|"start"|"stop"|"rotate_token", require_auth=True)`
+- **CLI Commands:**
+  ```bash
+  roshi-gchat-cli hosting status
+  roshi-gchat-cli hosting start
+  roshi-gchat-cli hosting enable-intranet
+  roshi-gchat-cli hosting disable-intranet
+  roshi-gchat-cli hosting rotate-token
+  roshi-gchat-cli hosting serve --mcp-http   # optional Streamable HTTP MCP (/mcp) for LAN clients
+  ```
+- **Security:** Enabling `intranet` mode auto-generates a `rsh_...` Bearer token stored privately in `~/.roshi-google-chat-mcp/hosting.json` (`0600` on POSIX), requires `Authorization: Bearer <token>` on all non-loopback `/api/v1/hosting` requests, never leaks raw tokens in status outputs, and syncs exposure with `https://roshi.servers.local/`.

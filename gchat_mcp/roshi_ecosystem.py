@@ -51,6 +51,9 @@ _INTERNAL_FALLBACK_PORTS: dict[str, int] = {
     "roshi.models.local": 8780,
     "roshi.speech.local": 8765,
     "roshi.board.local": 8785,
+    "roshi.signal.local": 8787,
+    "roshi.chat.local": 8788,
+    "roshi.messages.local": 8789,
     "roshi.env.local": 8795,
 }
 
@@ -192,6 +195,7 @@ def register_with_server_manager(
     local_hostname: str,
     port: int | None = None,
     bind_host: str = "127.0.0.1",
+    expected_exposure: str = "local_only",
     category: str = "mcp",
     avatar_preset: str = "mcp-bridge",
     health_url: str = "",
@@ -220,7 +224,7 @@ def register_with_server_manager(
         "local_hostname": local_hostname,
         "port": port,
         "bind_host": bind_host,
-        "expected_exposure": "local_only",
+        "expected_exposure": expected_exposure,
         "category": category,
         "avatar_kind": "preset",
         "avatar_value": avatar_preset,

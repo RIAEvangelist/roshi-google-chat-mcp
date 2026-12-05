@@ -62,6 +62,13 @@ The **Buddha of Automated Communication** for **Google Chat** — connects Antig
   - `manage_watch_rules(action="add"|"list"|"toggle"|"delete", name=..., event_types=["message_added","message_edited","message_deleted","mention_received"], actions=[{"type":"reply"|"react"|"sync"|"export"|"webhook"|"antigravity_task"|"command", ...}])`.
   - `manage_chat_watcher(action="start"|"stop"|"status"|"run_once"|"check_new"|"reset_cursor", poll_interval_seconds=15.0)`.
 
+## 6. Local-Only / Intranet (LAN) Hosting & Sanctuary Dashboard (`https://roshi.chat.local/`)
+
+- Defaults strictly to `local_only` (`127.0.0.1`) while continuing to run over `stdio` MCP by default.
+- **MCP Tool**: `manage_hosting(action="status"|"enable_intranet"|"disable_intranet"|"start"|"stop"|"rotate_token", require_auth=True)`.
+- **Sanctuary Dashboard & Control API**: `https://roshi.chat.local/` (`GET/POST /api/v1/hosting`, `GET /api/v1/health`) with automatic Bearer token enforcement (`rsh_...`, masked previews only) on non-loopback requests, local-only token reveal, and exposure sync with `https://roshi.servers.local/`.
+- **CLI & Optional Streamable HTTP MCP**: `roshi-gchat-cli hosting status|start|stop|enable-intranet|disable-intranet|rotate-token|serve` (add `--mcp-http` or use `serve-mcp-http` to expose `/mcp` for remote LAN MCP clients).
+
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`https://roshi.chat.local`)

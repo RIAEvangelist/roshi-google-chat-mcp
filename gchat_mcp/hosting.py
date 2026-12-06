@@ -47,6 +47,7 @@ from .auth import (
     refresh_web_session,
     resolve_browser_choice,
     set_preferred_browser,
+    setup_oauth_client,
     slugify_account,
 )
 from .desktop_app import (
@@ -406,6 +407,7 @@ def render_setup_html(
     """
     sec = auth_security_summary(state_dir=state_dir)
     crypto_label = html.escape(str(sec.get("crypto_backend", "Local encrypted vault")))
+    has_oauth_client = bool(sec.get("has_shared_oauth_client", False))
     installed_browsers = detect_installed_browsers()
     pref_browser = get_preferred_browser(state_dir)
     effective_browser = resolve_browser_choice(None, state_dir=state_dir, require_chromium=False)
@@ -458,6 +460,7 @@ def render_setup_html(
             "preferred_browser": pref_browser,
             "effective_browser": effective_browser,
             "selected_id": selected_browser_id,
+            "has_shared_oauth_client": has_oauth_client,
         },
         ensure_ascii=False,
     ).replace("</", "<\\/")
@@ -694,6 +697,24 @@ def render_setup_html(
     .browser-hint.warn {{
       background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: #fde68a;
     }}
+    .oauth-panel {{
+      display: none;
+      margin: 0 0 14px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: rgba(15, 29, 49, 0.9);
+      border: 1px solid rgba(52, 211, 153, 0.34);
+    }}
+    .oauth-panel.visible {{ display: block; }}
+    .oauth-panel h3 {{ margin: 0 0 6px; font-size: 0.92rem; color: var(--ok); }}
+    .oauth-panel p {{ margin: 0 0 10px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }}
+    .oauth-panel .form-grid {{ margin-bottom: 10px; }}
+    .oauth-ready-badge {{
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 0.78rem; font-weight: 700;
+      background: rgba(52, 211, 153, 0.16); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.4);
+    }}
     .mokugyo-overlay {{
       display: none; align-items: center; gap: 12px; margin-top: 12px;
       padding: 10px 14px; border-radius: 12px;
@@ -769,16 +790,45 @@ def render_setup_html(
           <div class="mode-grid">
             <label class="mode-tile selected" for="setup-mode-web" data-mode="web">
               <input class="visually-hidden" type="radio" name="setup_mode" id="setup-mode-web" value="web" checked>
-              <strong>Zero-GCP Web Session (Recommended)</strong>
-              <span>Works for both personal @gmail.com &amp; Workspace &middot; zero GCP setup</span>
+              <strong>Zero-GCP Web Session (Gmail &amp; Workspace)</strong>
+              <span>Clean Chrome sign-in (zero unsupported flags) &middot; zero GCP setup</span>
             </label>
             <label class="mode-tile" for="setup-mode-oauth" data-mode="oauth">
               <input class="visually-hidden" type="radio" name="setup_mode" id="setup-mode-oauth" value="oauth">
-              <strong>Workspace OAuth 2.0 (REST API v1)</strong>
-              <span>Opens directly in your live browser session &middot; requires GCP OAuth client</span>
+              <strong>Workspace OAuth 2.0 (Live Chrome Profile)</strong>
+              <span>Opens directly in your most recently active Chrome window &amp; loaded profile</span>
             </label>
           </div>
         </fieldset>
+
+        <div class="oauth-panel" id="oauth-client-panel">
+          <div id="oauth-ready-view" style="display:none;">
+            <span class="oauth-ready-badge">&#10003; Local OAuth Client Ready</span>
+            <p style="margin-top:8px;margin-bottom:0;">Click Sign In below to open Google OAuth directly inside your most recently active browser window &amp; loaded profile (1-click sign-in, zero flags).</p>
+          </div>
+          <div id="oauth-missing-view">
+            <h3>One-Time Desktop OAuth Client Setup (Workspace)</h3>
+            <p>To sign in with 1 click directly inside your live Chrome profile, save a Google Desktop OAuth client JSON once (stored privately at <code>~/.roshi-google-chat-mcp/oauth_client.json</code>).</p>
+            <div class="actions" style="margin-bottom:10px;">
+              <button class="btn" id="btn-oauth-console" type="button">1. Open Cloud Console in Selected Browser</button>
+              <button class="btn" id="btn-oauth-downloads" type="button">2. Auto-Import from ~/Downloads</button>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="oauth-client-id">Or paste Desktop Client ID</label>
+                <input id="oauth-client-id" type="text" placeholder="123456-....apps.googleusercontent.com" autocapitalize="none" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="oauth-client-secret">Client Secret</label>
+                <input id="oauth-client-secret" type="password" placeholder="GOCSPX-..." autocomplete="off">
+              </div>
+            </div>
+            <div class="actions">
+              <button class="btn" id="btn-oauth-save" type="button">Save OAuth Client</button>
+              <span id="oauth-setup-msg" style="font-size:0.82rem;color:var(--cyan);"></span>
+            </div>
+          </div>
+        </div>
 
         <div class="form-grid">
           <div class="field">
@@ -839,6 +889,8 @@ def render_setup_html(
       return list.find(b => b.id === val) || null;
     }}
 
+    let hasSharedOAuthClient = !!(browserInfo && browserInfo.has_shared_oauth_client);
+
     function syncTileSelectionClasses() {{
       const curBrowser = getSelectedBrowserId();
       document.querySelectorAll("#setup-browser-grid .browser-tile").forEach(tile => {{
@@ -850,6 +902,14 @@ def render_setup_html(
       }});
       const authuserField = document.getElementById("setup-authuser-field");
       if (authuserField) authuserField.style.display = curMode === "web" ? "" : "none";
+      const oauthPanel = document.getElementById("oauth-client-panel");
+      if (oauthPanel) {{
+        oauthPanel.classList.toggle("visible", curMode === "oauth");
+        const readyView = document.getElementById("oauth-ready-view");
+        const missingView = document.getElementById("oauth-missing-view");
+        if (readyView) readyView.style.display = hasSharedOAuthClient ? "block" : "none";
+        if (missingView) missingView.style.display = hasSharedOAuthClient ? "none" : "block";
+      }}
     }}
 
     function updateBrowserHint(saveState) {{
@@ -866,7 +926,7 @@ def render_setup_html(
 
       if (btn && !btn.disabled) {{
         btn.textContent = mode === "oauth"
-          ? ("Sign In via OAuth in " + label)
+          ? ("Sign In in Live " + label + " (OAuth)")
           : ("Sign In with " + label);
       }}
 
@@ -877,9 +937,9 @@ def render_setup_html(
       }}
       hint.className = "browser-hint";
       if (mode === "oauth") {{
-        hint.innerHTML = `Will open Google OAuth directly inside your live <strong>${{label}}</strong> window (with your existing Google accounts, saved passwords &amp; passkeys).${{badgeHtml}}`;
+        hint.innerHTML = `Opens Google OAuth directly inside your most recently active <strong>${{label}}</strong> window, keeping your loaded browser profile (1-click sign-in, zero flags).${{badgeHtml}}`;
       }} else {{
-        hint.innerHTML = `Will launch <strong>${{label}}</strong> with an isolated per-account profile so multiple Google Chat accounts stay signed in simultaneously with silent headless refresh.${{badgeHtml}}`;
+        hint.innerHTML = `Launches <strong>${{label}}</strong> cleanly with zero unsupported flags in a dedicated per-account profile (Chrome isolates regular-tab cookies from local apps for security; once signed in once, it refreshes silently). For 1-click sign-in inside your live loaded Chrome profile, choose <strong>Workspace OAuth 2.0</strong> above.${{badgeHtml}}`;
       }}
     }}
 
@@ -912,6 +972,55 @@ def render_setup_html(
       radio.addEventListener("input", onMode);
       radio.addEventListener("change", onMode);
     }});
+
+    async function callOAuthSetup(payload, pendingMsg) {{
+      const msgEl = document.getElementById("oauth-setup-msg");
+      if (msgEl) msgEl.textContent = pendingMsg;
+      try {{
+        const res = await fetch("/api/v1/auth/oauth-client", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{ ...payload, browser: getSelectedBrowserId() }}),
+        }});
+        const data = await res.json();
+        if (!res.ok || data.error) {{
+          if (msgEl) msgEl.textContent = "Error: " + (data.error || ("HTTP " + res.status));
+          return;
+        }}
+        if (data.status === "oauth_client_ready") {{
+          hasSharedOAuthClient = true;
+          updateBrowserHint("");
+          if (msgEl) msgEl.textContent = "Saved OAuth client (" + (data.client_id_masked || "ready") + ").";
+        }} else if (data.opened_in_browser) {{
+          if (msgEl) msgEl.textContent = "Opened Google Cloud Console in your live browser. Download the Desktop OAuth JSON, then click Auto-Import.";
+        }} else {{
+          if (msgEl) msgEl.textContent = "No client_secret_*.json found in ~/Downloads yet. Download it from Cloud Console or paste Client ID + Secret above.";
+        }}
+      }} catch (err) {{
+        if (msgEl) msgEl.textContent = "Request failed: " + err;
+      }}
+    }}
+
+    const btnOAuthConsole = document.getElementById("btn-oauth-console");
+    if (btnOAuthConsole) {{
+      btnOAuthConsole.addEventListener("click", () => callOAuthSetup({{ open_console: true }}, "Opening Google Cloud Console in your selected browser…"));
+    }}
+    const btnOAuthDl = document.getElementById("btn-oauth-downloads");
+    if (btnOAuthDl) {{
+      btnOAuthDl.addEventListener("click", () => callOAuthSetup({{ import_from_downloads: true }}, "Checking ~/Downloads for client_secret_*.json…"));
+    }}
+    const btnOAuthSave = document.getElementById("btn-oauth-save");
+    if (btnOAuthSave) {{
+      btnOAuthSave.addEventListener("click", () => {{
+        const cid = document.getElementById("oauth-client-id").value.trim();
+        const csec = document.getElementById("oauth-client-secret").value.trim();
+        if (!cid || !csec) {{
+          document.getElementById("oauth-setup-msg").textContent = "Enter both Client ID and Client Secret first.";
+          return;
+        }}
+        callOAuthSetup({{ client_id: cid, client_secret: csec }}, "Saving OAuth client privately…");
+      }});
+    }}
 
     function setSetupPolling(active) {{
       if (active && !setupPollTimer) {{
@@ -2902,6 +3011,35 @@ class HostingManager:
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
+
+                if path == "/api/v1/auth/oauth-client":
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "OAuth client setup is strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        store = manager.get_account_store()
+                        res = setup_oauth_client(
+                            store,
+                            credentials_path=str(body.get("credentials_path") or "") or None,
+                            client_id=str(body.get("client_id") or "") or None,
+                            client_secret=str(body.get("client_secret") or "") or None,
+                            project_id=str(body.get("project_id") or ""),
+                            import_from_downloads=bool(body.get("import_from_downloads", False)),
+                            open_console=bool(body.get("open_console", False)),
+                            connect_immediately=False,
+                            sync_antigravity_auth_json=False,
+                            browser=str(body.get("browser") or "") or None,
+                        )
+                        self._send_json(res)
+                    except (FileNotFoundError, ValueError) as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
 
                 if path == "/api/v1/auth/browser":
                     if not self._client_is_loopback():

@@ -900,5 +900,92 @@ def test_system_browser_selection_and_persistence(tmp_path: Path) -> None:
                 )
                 assert code4 == 400
                 assert "Workspace OAuth 2.0" in json.loads(body4)["error"]
+
+                # POST /api/v1/auth/oauth-client saves shared OAuth client privately without echoing secret
+                code5, body5, _ = _http_call(
+                    port,
+                    "/api/v1/auth/oauth-client",
+                    method="POST",
+                    payload={
+                        "client_id": "1234567890-abc.apps.googleusercontent.com",
+                        "client_secret": "GOCSPX-TOP_SECRET_NEVER_ECHO",
+                        "browser": "chrome",
+                    },
+                )
+                assert code5 == 200
+                odata = json.loads(body5)
+                assert odata["status"] == "oauth_client_ready"
+                assert "GOCSPX-TOP_SECRET_NEVER_ECHO" not in body5
+                assert (tmp_path / "oauth_client.json").is_file()
+
+                # Non-loopback POST /api/v1/auth/oauth-client is rejected with 403
+                code6, _, _ = _http_call(
+                    port,
+                    "/api/v1/auth/oauth-client",
+                    method="POST",
+                    payload={"import_from_downloads": True},
+                    headers={"X-Forwarded-For": "192.168.1.50"},
+                )
+                assert code6 == 403
         finally:
             mgr.stop()
+
+
+def test_clean_chrome_launch_has_no_unsupported_flags(tmp_path: Path) -> None:
+    """Ensure neither web login nor desktop_app passes unsupported Chromium flags."""
+    store = auth.AccountStore(state_dir=tmp_path)
+    captured_kwargs: dict[str, Any] = {}
+
+    class _FakePage:
+        url = "https://chat.google.com/u/0/"
+        def goto(self, *_a: Any, **_kw: Any) -> None:
+            pass
+        def evaluate(self, *_a: Any, **_kw: Any) -> str:
+            return "roshi@sangha.org"
+        def wait_for_timeout(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+    class _FakeCtx:
+        pages = [_FakePage()]
+        def cookies(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+            return [{"name": "SAPISID", "value": "tok123", "domain": ".google.com", "path": "/"}]
+        def close(self) -> None:
+            pass
+
+    class _FakeChromium:
+        def launch_persistent_context(self, **kw: Any) -> _FakeCtx:
+            captured_kwargs.update(kw)
+            return _FakeCtx()
+
+    class _FakePW:
+        chromium = _FakeChromium()
+        def __enter__(self) -> "_FakePW":
+            return self
+        def __exit__(self, *_a: Any) -> None:
+            pass
+
+    fake_chrome = tmp_path / "chrome.exe"
+    fake_chrome.write_text("", encoding="utf-8")
+    fake_browsers = [
+        {
+            "id": "chrome",
+            "name": "Google Chrome",
+            "executable_path": str(fake_chrome),
+            "playwright_channel": "chrome",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_oauth": True,
+            "supports_app_window": True,
+            "source": "known_path",
+        }
+    ]
+    with (
+        mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
+        mock.patch("playwright.sync_api.sync_playwright", return_value=_FakePW()),
+    ):
+        res = auth.browser_login_web_session(store, alias="personal", browser="chrome")
+        assert res["status"] == "connected"
+        assert "args" not in captured_kwargs
+        assert "--enable-automation" in captured_kwargs.get("ignore_default_args", [])
+        assert "--no-sandbox" in captured_kwargs.get("ignore_default_args", [])
+        assert captured_kwargs.get("channel") == "chrome"

@@ -693,21 +693,45 @@ def open_url_in_browser(
     browser: str | None = None,
     state_dir: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Open a URL in the user's chosen system browser (using their real browser profile & logins)."""
+    """Open a URL in the most recently active window of the user's chosen system browser.
+
+    Uses zero custom flags and no `--user-data-dir` so Chrome/Edge/Brave keeps the exact
+    browser profile already loaded in the user's most recently opened window.
+    """
     chosen = resolve_browser_choice(browser, state_dir=state_dir, require_chromium=False)
     exe = chosen.get("executable_path")
-    if exe and Path(exe).is_file():
-        popen_kwargs: dict[str, Any] = {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-            "stdin": subprocess.DEVNULL,
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    if sys.platform == "darwin" and chosen.get("id") not in ("system", "fallback"):
+        mac_app_names = {
+            "chrome": "Google Chrome",
+            "msedge": "Microsoft Edge",
+            "brave": "Brave Browser",
+            "firefox": "Firefox",
+            "safari": "Safari",
+            "vivaldi": "Vivaldi",
+            "opera": "Opera",
+            "chromium": "Chromium",
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-            )
-        else:
-            popen_kwargs["start_new_session"] = True
+        app_name = mac_app_names.get(str(chosen.get("id") or "").lower(), str(chosen.get("name") or ""))
+        if app_name:
+            try:
+                subprocess.Popen(["open", "-a", app_name, url], **popen_kwargs)
+                return {"opened": True, "browser": chosen}
+            except OSError:
+                pass
+
+    if exe and Path(exe).is_file():
         try:
             subprocess.Popen([exe, url], **popen_kwargs)
             return {"opened": True, "browser": chosen}
@@ -1827,7 +1851,7 @@ def browser_login_web_session(
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(profile_dir),
                 "headless": bool(headless),
-                "args": ["--disable-blink-features=AutomationControlled"],
+                "ignore_default_args": ["--enable-automation", "--no-sandbox"],
             }
             if channel:
                 launch_kwargs["channel"] = channel
@@ -2073,10 +2097,12 @@ def notify_reauth_required(
 
 
 def auth_security_summary(state_dir: Path | str | None = None) -> dict[str, Any]:
-    """Safe summary of active encryption, preferred browser, & setup URL for diagnostics and dashboards."""
+    """Safe summary of active encryption, OAuth client readiness, preferred browser, & setup URL."""
+    sdir = _resolve_prefs_state_dir(state_dir)
     return {
         "crypto_backend": active_crypto_backend(),
         "setup_url": "https://roshi.chat.local/setup",
         "heartbeat_mode": "on_demand_reachability_gated",
-        "preferred_browser": get_preferred_browser(state_dir),
+        "preferred_browser": get_preferred_browser(sdir),
+        "has_shared_oauth_client": (sdir / "oauth_client.json").is_file(),
     }

@@ -1119,17 +1119,12 @@ def open_dashboard_window(
     else:
         launch_url = f"http://127.0.0.1:{int(active_port)}{clean_path}"
 
-    profile_dir = sdir / "desktop_app_profile"
-    profile_dir.mkdir(parents=True, exist_ok=True)
+    # Keep the browser's already-loaded active profile (no separate --user-data-dir or proxy flags)
+    # so Chrome/Edge opens cleanly in the user's active profile with zero unsupported flag banners.
     cmd = [
         exe,
         f"--app={launch_url}",
-        f"--user-data-dir={profile_dir}",
         f"--window-size={DEFAULT_WINDOW_WIDTH},{DEFAULT_WINDOW_HEIGHT}",
-        "--new-window",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--no-proxy-server",
     ]
     env = {
         k: v

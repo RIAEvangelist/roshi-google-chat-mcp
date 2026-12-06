@@ -1027,18 +1027,29 @@ class GoogleChatClient:
         return normalize_space_resource(s) if re.fullmatch(r"[A-Za-z0-9_-]{6,}", s) else s
 
     def _open_web_context(self, playwright: Any, profile: AccountProfile, headless: bool = True) -> Any:
-        channel, _ = detect_system_browser_channel()
+        saved_browser = (
+            str(profile.extra.get("browser") or "").strip()
+            if isinstance(profile.extra, dict)
+            else ""
+        )
+        channel, browser_path = detect_system_browser_channel(
+            saved_browser or None,
+            state_dir=self.store.state_dir,
+        )
         launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(profile.profile_dir),
             "headless": headless,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "ignore_default_args": ["--enable-automation", "--no-sandbox"],
         }
         if channel:
             launch_kwargs["channel"] = channel
+        elif browser_path and Path(browser_path).is_file():
+            launch_kwargs["executable_path"] = browser_path
         try:
             return playwright.chromium.launch_persistent_context(**launch_kwargs)
         except Exception:
             launch_kwargs.pop("channel", None)
+            launch_kwargs.pop("executable_path", None)
             return playwright.chromium.launch_persistent_context(**launch_kwargs)
 
     def _ensure_web_session_authenticated(self, context: Any, page: Any, profile: AccountProfile) -> None:

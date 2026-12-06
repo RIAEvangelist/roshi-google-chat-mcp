@@ -63,7 +63,28 @@ def main() -> int:
     env = dict(os.environ)
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(PLUGIN_DIR) + (os.pathsep + existing_pp if existing_pp else "")
-    return subprocess.call([str(py), str(PLUGIN_DIR / "run_mcp.py")], env=env)
+    launch_py = py
+    try:
+        if str(PLUGIN_DIR) not in sys.path:
+            sys.path.insert(0, str(PLUGIN_DIR))
+        from gchat_mcp.process_identity import ensure_branded_launcher
+
+        logo_png = PLUGIN_DIR / "assets" / "logo.png"
+        branded_exe, extra_env = ensure_branded_launcher(
+            plugin_id="roshi-google-chat-mcp",
+            display_name="Roshi's Google Chat MCP",
+            venv_dir=py.parent.parent,
+            logo_png_path=logo_png if logo_png.exists() else None,
+        )
+        if branded_exe.exists():
+            launch_py = branded_exe
+            env.update(extra_env)
+    except Exception:
+        pass
+    cmd = [str(launch_py), str(PLUGIN_DIR / "run_mcp.py")]
+    if sys.platform != "win32":
+        os.execve(cmd[0], cmd, env)
+    return subprocess.call(cmd, env=env)
 
 
 if __name__ == "__main__":

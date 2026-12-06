@@ -1571,6 +1571,11 @@ def _register_roshi_ecosystem() -> None:
         pass
 
 def main() -> None:
+    try:
+        from .process_identity import apply_current_process_identity
+        apply_current_process_identity("roshi-google-chat-mcp", "Roshi's Google Chat MCP")
+    except Exception:
+        pass
     _register_roshi_ecosystem()
     """Run Roshi's Google Chat MCP over stdio."""
     mcp.run(transport="stdio")

@@ -39,10 +39,14 @@ from .auth import (
     AccountStore,
     auth_security_summary,
     browser_login_web_session,
+    detect_installed_browsers,
+    get_preferred_browser,
     get_valid_bearer_token,
     oauth_login_loopback,
     probe_google_chat_reachability,
     refresh_web_session,
+    resolve_browser_choice,
+    set_preferred_browser,
     slugify_account,
 )
 from .desktop_app import (
@@ -342,17 +346,42 @@ def render_setup_html(
     *,
     reason: str = "",
     account: str = "",
+    state_dir: Path | str | None = None,
 ) -> str:
     """Render the single-window Account Access Setup page (/setup).
 
     Follows the Roshi ecosystem single-window pattern:
     - Compact 3-row info strip (Portal / Security / Shared)
     - Re-auth alert banner when opened with `?reason=reauth&account=...`
+    - System browser selector (Chrome, Edge, Brave, Firefox, etc.) persisted locally
     - Zero-GCP Web Sign-In + Workspace OAuth 2.0 + live connected accounts
     - `Done` navigates directly to `/` in the same window (no failed `window.close()`).
     """
-    sec = auth_security_summary()
+    sec = auth_security_summary(state_dir=state_dir)
     crypto_label = html.escape(str(sec.get("crypto_backend", "Local encrypted vault")))
+    installed_browsers = detect_installed_browsers()
+    pref_browser = get_preferred_browser(state_dir)
+    effective_browser = resolve_browser_choice(None, state_dir=state_dir, require_chromium=False)
+    selected_browser_id = pref_browser or effective_browser.get("id") or "auto"
+    browser_options_html_parts: list[str] = []
+    for b in installed_browsers:
+        bid = html.escape(str(b["id"]))
+        bname = html.escape(str(b["name"]))
+        tag = "" if b.get("supports_web_session") else " (OAuth only)"
+        sel = " selected" if b["id"] == selected_browser_id else ""
+        browser_options_html_parts.append(f'<option value="{bid}"{sel}>{bname}{tag}</option>')
+    sys_sel = " selected" if selected_browser_id == "system" else ""
+    browser_options_html_parts.append(f'<option value="system"{sys_sel}>System Default Browser</option>')
+    browser_options_html = "\n            ".join(browser_options_html_parts)
+    initial_browsers_json = json.dumps(
+        {
+            "browsers": installed_browsers,
+            "preferred_browser": pref_browser,
+            "effective_browser": effective_browser,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+
     reason_clean = reason.strip().lower()
     acct_esc = html.escape(account.strip())
     reauth_banner = ""
@@ -437,7 +466,43 @@ def render_setup_html(
       background: rgba(6, 12, 22, 0.9); color: var(--text); font-size: 0.9rem;
     }}
     .actions {{ display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }}
+    .browser-hint {{
+      margin: -2px 0 12px; padding: 9px 12px; border-radius: 10px;
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.22);
+      font-size: 0.82rem; color: var(--muted); line-height: 1.45;
+    }}
+    .browser-hint strong {{ color: var(--gold); }}
+    .browser-hint.warn {{
+      background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.42); color: #fde68a;
+    }}
+    .mokugyo-overlay {{
+      display: none; align-items: center; gap: 12px; margin-top: 12px;
+      padding: 10px 14px; border-radius: 12px;
+      background: rgba(8, 16, 28, 0.88); border: 1px solid rgba(212, 168, 83, 0.35);
+      font-size: 0.86rem; color: var(--text);
+    }}
+    .mokugyo-overlay.active {{ display: flex; }}
+    .mokugyo-stage {{ position: relative; width: 48px; height: 38px; flex-shrink: 0; }}
+    .mokugyo-body {{
+      position: absolute; left: 4px; bottom: 2px; width: 32px; height: 27px;
+      object-fit: contain; animation: mokugyo-resonate 1.1s ease-in-out infinite;
+    }}
+    .mokugyo-mallet {{
+      position: absolute; right: 0; top: 0; width: 28px; height: 28px;
+      object-fit: contain; transform-origin: 85% 75%;
+      animation: mallet-tap 1.1s ease-in-out infinite;
+    }}
+    .mokugyo-ripple {{
+      position: absolute; left: 9px; top: 7px; width: 20px; height: 20px;
+      border-radius: 50%; border: 2px solid var(--gold);
+      opacity: 0; animation: ripple-out 1.1s ease-out infinite;
+    }}
+    @keyframes mallet-tap {{ 0%, 100% {{ transform: rotate(16deg); }} 45% {{ transform: rotate(-18deg); }} 60% {{ transform: rotate(8deg); }} }}
+    @keyframes mokugyo-resonate {{ 0%, 42%, 100% {{ transform: scale(1); }} 50% {{ transform: scale(1.05, 0.96); }} }}
+    @keyframes ripple-out {{ 0%, 44% {{ opacity: 0; transform: scale(0.5); border-color: var(--gold); }} 52% {{ opacity: 0.85; transform: scale(0.9); border-color: var(--gold); }} 100% {{ opacity: 0; transform: scale(1.9); border-color: var(--cyan); }} }}
     .status-msg {{ margin-top: 10px; font-size: 0.88rem; color: var(--cyan); min-height: 1.2em; }}
+    .status-msg.ok {{ color: var(--ok); }}
+    .status-msg.err {{ color: var(--danger); }}
     .acct-list {{ display: grid; gap: 8px; }}
     .acct-item {{
       display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -481,6 +546,11 @@ def render_setup_html(
             <option value="oauth">Workspace OAuth 2.0 (REST API v1)</option>
           </select>
         </label>
+        <label>Sign-In Browser
+          <select id="setup-browser">
+            {browser_options_html}
+          </select>
+        </label>
         <label>Label (optional)
           <input id="setup-label" type="text" placeholder="e.g. personal, work">
         </label>
@@ -488,9 +558,18 @@ def render_setup_html(
           <input id="setup-authuser" type="number" min="0" value="0">
         </label>
       </div>
+      <div class="browser-hint" id="setup-browser-hint"></div>
       <div class="actions">
         <button class="btn btn-primary" id="connect-btn" type="button">Sign In &amp; Connect Account</button>
         <a class="btn" href="/">Back to Dashboard</a>
+      </div>
+      <div class="mokugyo-overlay" id="setup-loader" role="status" aria-live="polite">
+        <div class="mokugyo-stage">
+          <span class="mokugyo-ripple"></span>
+          <img class="mokugyo-body" src="/assets/mokugyo.png" alt="Zen mokugyo">
+          <img class="mokugyo-mallet" src="/assets/mokugyo-mallet.png" alt="Mallet">
+        </div>
+        <div id="setup-loader-text">Waiting for Google Chat sign-in…</div>
       </div>
       <div class="status-msg" id="setup-status"></div>
     </section>
@@ -501,12 +580,95 @@ def render_setup_html(
     </section>
   </div>
   <script>
+    let browserInfo = {initial_browsers_json};
+    let setupPollTimer = null;
+
+    function getSelectedBrowserObj() {{
+      const sel = document.getElementById("setup-browser");
+      const val = sel ? sel.value : "";
+      const list = (browserInfo && browserInfo.browsers) || [];
+      return list.find(b => b.id === val) || null;
+    }}
+
+    function updateBrowserHint(savedMsg) {{
+      const hint = document.getElementById("setup-browser-hint");
+      const mode = document.getElementById("setup-mode").value;
+      const selVal = document.getElementById("setup-browser").value;
+      const bObj = getSelectedBrowserObj();
+      const label = bObj ? bObj.name : (selVal === "system" ? "System Default Browser" : selVal);
+      const savedNote = savedMsg ? ` &middot; <strong>${{savedMsg}}</strong>` : "";
+
+      if (mode === "web" && bObj && !bObj.supports_web_session) {{
+        hint.className = "browser-hint warn";
+        hint.innerHTML = `<strong>${{label}}</strong> works for Workspace OAuth 2.0, while Zero-GCP Web Session requires a Chromium browser (such as Google Chrome, Brave, or Edge). Switch Connection Mode to Workspace OAuth 2.0 or pick a Chromium browser above.${{savedNote}}`;
+        return;
+      }}
+      hint.className = "browser-hint";
+      if (mode === "oauth") {{
+        hint.innerHTML = `Opens Google OAuth directly inside your live <strong>${{label}}</strong> browser (using your existing Google accounts, saved passwords &amp; passkeys).${{savedNote}}`;
+      }} else {{
+        hint.innerHTML = `Launches <strong>${{label}}</strong> with an isolated per-account profile so multiple Google Chat accounts stay signed in simultaneously with silent headless refresh.${{savedNote}}`;
+      }}
+    }}
+
+    async function savePreferredBrowser(browserId) {{
+      try {{
+        const res = await fetch("/api/v1/auth/browser", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{ browser: browserId }}),
+        }});
+        if (res.ok) {{
+          browserInfo = await res.json();
+          updateBrowserHint("Saved as default sign-in browser");
+        }}
+      }} catch (_err) {{
+        updateBrowserHint();
+      }}
+    }}
+
+    document.getElementById("setup-browser").addEventListener("change", (ev) => {{
+      savePreferredBrowser(ev.target.value);
+    }});
+    document.getElementById("setup-mode").addEventListener("change", () => updateBrowserHint());
+
+    function setSetupPolling(active) {{
+      if (active && !setupPollTimer) {{
+        setupPollTimer = setInterval(loadAccounts, 1500);
+      }} else if (!active && setupPollTimer) {{
+        clearInterval(setupPollTimer);
+        setupPollTimer = null;
+      }}
+    }}
+
     async function loadAccounts() {{
       const box = document.getElementById("setup-accounts");
+      const loader = document.getElementById("setup-loader");
+      const loaderText = document.getElementById("setup-loader-text");
+      const st = document.getElementById("setup-status");
+      const btn = document.getElementById("connect-btn");
       try {{
         const res = await fetch("/api/v1/accounts");
         const data = await res.json();
         const accts = data.accounts || [];
+        const job = data.active_job;
+        if (job && job.status === "running") {{
+          loaderText.textContent = job.message || "Waiting for Google Chat sign-in…";
+          loader.classList.add("active");
+          btn.disabled = true;
+          setSetupPolling(true);
+        }} else {{
+          loader.classList.remove("active");
+          btn.disabled = false;
+          setSetupPolling(false);
+          if (job && job.status === "completed") {{
+            st.className = "status-msg ok";
+            st.textContent = job.message || "Connected! Click Done to open the Dashboard.";
+          }} else if (job && job.status === "failed") {{
+            st.className = "status-msg err";
+            st.textContent = job.error || job.message || "Sign-in failed.";
+          }}
+        }}
         if (!accts.length) {{
           box.innerHTML = '<div style="color:#9eb1c8;font-size:0.88rem;">No accounts connected yet. Use the form above to sign in.</div>';
           return;
@@ -514,7 +676,7 @@ def render_setup_html(
         box.innerHTML = accts.map(a => `
           <div class="acct-item">
             <div class="acct-meta">
-              <strong>${{a.alias}}</strong> ${{a.is_default ? '&#9733; default' : ''}} (${{a.mode}})
+              <strong>${{a.alias}}</strong> ${{a.is_default ? '&#9733; default' : ''}} (${{a.mode}}${{a.browser ? ' &middot; ' + a.browser : ''}})
               <small>${{a.email || 'no email detected'}} &middot; verified: ${{a.last_verified_at || 'never'}}</small>
             </div>
             <div class="actions">
@@ -530,7 +692,15 @@ def render_setup_html(
 
     document.getElementById("connect-btn").addEventListener("click", async () => {{
       const st = document.getElementById("setup-status");
-      st.textContent = "Opening sign-in flow in browser...";
+      const loader = document.getElementById("setup-loader");
+      const loaderText = document.getElementById("setup-loader-text");
+      const browserId = document.getElementById("setup-browser").value;
+      const bObj = getSelectedBrowserObj();
+      const bLabel = bObj ? bObj.name : browserId;
+      st.className = "status-msg";
+      st.textContent = "";
+      loaderText.textContent = "Opening sign-in flow in " + bLabel + "…";
+      loader.classList.add("active");
       try {{
         const res = await fetch("/api/v1/accounts/connect", {{
           method: "POST",
@@ -538,20 +708,31 @@ def render_setup_html(
           body: JSON.stringify({{
             alias: document.getElementById("setup-alias").value.trim(),
             mode: document.getElementById("setup-mode").value,
+            browser: browserId,
             label: document.getElementById("setup-label").value.trim(),
             authuser: parseInt(document.getElementById("setup-authuser").value || "0", 10),
           }}),
         }});
         const data = await res.json();
-        st.textContent = data.error ? ("Error: " + data.error) : ("Started: " + (data.status || "in_progress") + ". Complete sign-in in the browser window, then click Done.");
-        setTimeout(loadAccounts, 2500);
+        if (!res.ok || data.error) {{
+          loader.classList.remove("active");
+          st.className = "status-msg err";
+          st.textContent = "Error: " + (data.error || ("HTTP " + res.status));
+          return;
+        }}
+        st.textContent = "Sign-in launched in " + (data.browser_name || bLabel) + ". Complete sign-in there, then click Done.";
+        setSetupPolling(true);
+        setTimeout(loadAccounts, 1200);
       }} catch (err) {{
+        loader.classList.remove("active");
+        st.className = "status-msg err";
         st.textContent = "Request failed: " + err;
       }}
     }});
 
     async function refreshAcct(alias) {{
       const st = document.getElementById("setup-status");
+      st.className = "status-msg";
       st.textContent = "Running silent headless refresh for " + alias + "...";
       const res = await fetch("/api/v1/accounts/refresh", {{
         method: "POST",
@@ -559,8 +740,9 @@ def render_setup_html(
         body: JSON.stringify({{ account: alias }}),
       }});
       const data = await res.json();
-      st.textContent = data.error ? ("Error: " + data.error) : ("Refresh queued for " + alias + ".");
-      setTimeout(loadAccounts, 2500);
+      st.textContent = data.error ? ("Error: " + data.error) : ("Refresh started for " + alias + ".");
+      setSetupPolling(true);
+      setTimeout(loadAccounts, 1200);
     }}
 
     async function setDefaultAcct(alias) {{
@@ -572,6 +754,7 @@ def render_setup_html(
       loadAccounts();
     }}
 
+    updateBrowserHint();
     loadAccounts();
   </script>
 </body>
@@ -878,12 +1061,12 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .form-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
     .form-field {{ display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }}
     .form-field label {{ font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }}
-    .form-field input[type="text"], .form-field input[type="number"] {{
+    .form-field input[type="text"], .form-field input[type="number"], .form-field select {{
       background: #08101c; color: var(--text);
       border: 1px solid var(--border); border-radius: 9px;
       padding: 9px 11px; font-size: 0.9rem; font-family: var(--sans);
     }}
-    .form-field input:focus {{ outline: none; border-color: var(--cyan); }}
+    .form-field input:focus, .form-field select:focus {{ outline: none; border-color: var(--cyan); }}
     .form-check {{ display: flex; align-items: center; gap: 8px; font-size: 0.88rem; color: var(--text); margin: 4px 0 12px; }}
     .modal-status-msg {{ font-size: 0.84rem; color: var(--muted); margin-top: 8px; }}
     .modal-status-msg.err {{ color: var(--red); }}
@@ -948,6 +1131,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       <h2>
         <span>Connected Google Chat Accounts</span>
         <span class="accounts-header-actions">
+          <a href="/setup" class="btn-sm" style="display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--text);font-weight:600;text-decoration:none;">Account Setup</a>
           <button id="btn-refresh-accounts" class="btn-sm" type="button">Reload</button>
           <button id="btn-open-connect-modal" class="primary btn-sm" type="button">+ Add Account</button>
         </span>
@@ -1035,9 +1219,17 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             <input id="connect-label" type="text" placeholder="e.g. personal, sangha" autocomplete="off" />
           </div>
         </div>
-        <div class="form-field">
-          <label for="connect-authuser">Google authuser index (leave 0 for isolated profile)</label>
-          <input id="connect-authuser" type="number" min="0" max="20" value="0" />
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="connect-browser">Sign-In Browser</label>
+            <select id="connect-browser">
+              <option value="auto">Auto-detect (Chrome preferred)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="connect-authuser">Google authuser index</label>
+            <input id="connect-authuser" type="number" min="0" max="20" value="0" />
+          </div>
         </div>
         <label class="form-check">
           <input id="connect-make-default" type="checkbox" />
@@ -1232,11 +1424,30 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }}
     }}
 
+    async function loadBrowserOptions() {{
+      const sel = document.getElementById("connect-browser");
+      if (!sel) return;
+      try {{
+        const res = await fetch("/api/v1/auth/browsers", {{ headers: authHeaders() }});
+        if (!res.ok) return;
+        const data = await res.json();
+        const browsers = (data.browsers || []).filter((b) => b.supports_web_session);
+        const pref = data.preferred_browser || (data.effective_browser && data.effective_browser.id) || "";
+        if (!browsers.length) return;
+        sel.innerHTML = browsers.map((b) =>
+          '<option value="' + esc(b.id) + '"' + (b.id === pref ? ' selected' : '') + '>' + esc(b.name) + '</option>'
+        ).join("");
+      }} catch (_err) {{
+        // Keep fallback option
+      }}
+    }}
+
     function openConnectModal() {{
       document.getElementById("modal-connect-status").textContent = "";
       document.getElementById("modal-connect-status").className = "modal-status-msg";
       document.getElementById("modal-mokugyo-loader").classList.remove("active");
       document.getElementById("btn-submit-connect").disabled = false;
+      loadBrowserOptions();
       document.getElementById("connect-account-modal").classList.add("open");
       document.getElementById("connect-alias").focus();
     }}
@@ -1450,10 +1661,27 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       if (ev.target && ev.target.id === "connect-account-modal") closeConnectModal();
     }});
 
+    document.getElementById("connect-browser").addEventListener("change", async (ev) => {{
+      const val = ev.target.value;
+      if (!val || val === "auto") return;
+      try {{
+        await fetch("/api/v1/auth/browser", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{ browser: val }}),
+        }});
+      }} catch (_err) {{}}
+    }});
+
     document.getElementById("connect-account-form").addEventListener("submit", async (ev) => {{
       ev.preventDefault();
       const alias = document.getElementById("connect-alias").value.trim();
       const label = document.getElementById("connect-label").value.trim();
+      const browserSel = document.getElementById("connect-browser");
+      const browser = browserSel ? browserSel.value : "auto";
+      const browserLabel = (browserSel && browserSel.options[browserSel.selectedIndex])
+        ? browserSel.options[browserSel.selectedIndex].text
+        : "your browser";
       const authuser = parseInt(document.getElementById("connect-authuser").value || "0", 10) || 0;
       const makeDefault = document.getElementById("connect-make-default").checked;
       const modalStatus = document.getElementById("modal-connect-status");
@@ -1462,7 +1690,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
       modalStatus.textContent = "";
       modalStatus.className = "modal-status-msg";
-      modalText.textContent = "Launching isolated Chrome/Edge profile for Google Chat sign-in…";
+      modalText.textContent = "Launching " + browserLabel + " for Google Chat sign-in…";
       modalLoader.classList.add("active");
       document.getElementById("btn-submit-connect").disabled = true;
 
@@ -1473,6 +1701,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           body: JSON.stringify({{
             alias: alias,
             mode: "web",
+            browser: browser,
             label: label,
             authuser: authuser,
             make_default: makeDefault,
@@ -1486,7 +1715,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalStatus.textContent = data.error || ("Connect failed (" + res.status + ")");
           return;
         }}
-        toast("Chrome/Edge sign-in window launched for " + (data.alias || alias || "account"));
+        toast((data.browser_name || browserLabel) + " sign-in window launched for " + (data.alias || alias || "account"));
         scheduleAccountPoll();
         await loadAccounts({{ quiet: true }});
       }} catch (err) {{
@@ -1785,17 +2014,32 @@ class HostingManager:
         authuser: int = 0,
         make_default: bool = False,
         timeout_seconds: int = 180,
+        browser: str | None = None,
     ) -> dict[str, Any]:
         """Launch a background daemon thread to connect a Google Chat account (zero-GCP web or OAuth)."""
         clean_mode = (mode or "web").strip().lower()
         if clean_mode not in ("web", "oauth"):
-            raise ValueError("Unsupported mode. Use 'web' (zero-GCP Chrome/Edge profile) or 'oauth'.")
+            raise ValueError("Unsupported mode. Use 'web' (zero-GCP Chromium profile) or 'oauth'.")
         try:
             authuser_int = int(authuser)
         except (TypeError, ValueError) as exc:
             raise ValueError("`authuser` must be a non-negative integer.") from exc
         if authuser_int < 0:
             raise ValueError("`authuser` must be >= 0.")
+
+        clean_browser = (browser or "").strip()
+        chosen_browser = resolve_browser_choice(
+            clean_browser or None,
+            state_dir=self.state_dir,
+            require_chromium=(clean_mode == "web"),
+        )
+        if clean_browser and clean_browser.lower() != "auto":
+            try:
+                set_preferred_browser(clean_browser, state_dir=self.state_dir)
+            except ValueError:
+                pass
+        browser_name = str(chosen_browser.get("name") or chosen_browser.get("id") or "Browser")
+        browser_id = str(chosen_browser.get("id") or "")
 
         raw_alias = (alias or "").strip()
         job_alias = slugify_account(raw_alias) if raw_alias else f"{clean_mode}_{authuser_int}"
@@ -1808,13 +2052,15 @@ class HostingManager:
             "kind": "connect",
             "alias": job_alias,
             "mode": clean_mode,
+            "browser": browser_id,
+            "browser_name": browser_name,
             "label": clean_label,
             "authuser": authuser_int,
             "status": "running",
             "message": (
-                f"Opening isolated Chrome/Edge profile for '{job_alias}' Google Chat sign-in…"
+                f"Opening {browser_name} (isolated profile) for '{job_alias}' Google Chat sign-in…"
                 if clean_mode == "web"
-                else f"Opening Google OAuth browser sign-in for '{job_alias}'…"
+                else f"Opening Google OAuth sign-in in {browser_name} for '{job_alias}'…"
             ),
             "started_at": _now_iso(),
             "finished_at": None,
@@ -1835,21 +2081,25 @@ class HostingManager:
             store = AccountStore(state_dir=state_dir)
             try:
                 if clean_mode == "web":
-                    res = browser_login_web_session(
-                        store,
-                        alias=raw_alias or None,
-                        authuser=authuser_int,
-                        headless=False,
-                        timeout_seconds=timeout_int,
-                        make_default=bool(make_default),
-                    )
+                    web_kwargs: dict[str, Any] = {
+                        "alias": raw_alias or None,
+                        "authuser": authuser_int,
+                        "headless": False,
+                        "timeout_seconds": timeout_int,
+                        "make_default": bool(make_default),
+                    }
+                    if clean_browser:
+                        web_kwargs["browser"] = browser_id or clean_browser
+                    res = browser_login_web_session(store, **web_kwargs)
                 else:
-                    res = oauth_login_loopback(
-                        store,
-                        alias=raw_alias or None,
-                        timeout_seconds=timeout_int,
-                        make_default=bool(make_default),
-                    )
+                    oauth_kwargs: dict[str, Any] = {
+                        "alias": raw_alias or None,
+                        "timeout_seconds": timeout_int,
+                        "make_default": bool(make_default),
+                    }
+                    if clean_browser:
+                        oauth_kwargs["browser"] = browser_id or clean_browser
+                    res = oauth_login_loopback(store, **oauth_kwargs)
                 acct_safe = dict(res.get("account") or {})
                 connected_alias = str(acct_safe.get("alias") or job_alias)
                 if clean_label:
@@ -1861,7 +2111,7 @@ class HostingManager:
                     cur["status"] = "completed"
                     cur["alias"] = connected_alias
                     cur["account"] = acct_safe
-                    cur["message"] = f"Connected {connected_alias}{email_part}"
+                    cur["message"] = f"Connected {connected_alias}{email_part} via {browser_name}"
                     cur["finished_at"] = _now_iso()
             except Exception as exc:
                 err_msg = _sanitize_job_error(exc)
@@ -1883,6 +2133,8 @@ class HostingManager:
             "job_id": job_id,
             "alias": job_alias,
             "mode": clean_mode,
+            "browser": browser_id,
+            "browser_name": browser_name,
             "job": self._copy_safe_job(job),
         }
 
@@ -2130,6 +2382,22 @@ class HostingManager:
                     self._send_json(manager.list_accounts_safe(is_loopback_client=self._client_is_loopback()))
                     return
 
+                if path == "/api/v1/auth/browsers":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    self._send_json(
+                        {
+                            "browsers": detect_installed_browsers(),
+                            "preferred_browser": get_preferred_browser(manager.state_dir),
+                            "effective_browser": resolve_browser_choice(
+                                None,
+                                state_dir=manager.state_dir,
+                                require_chromium=False,
+                            ),
+                        }
+                    )
+                    return
+
                 if path == "/api/v1/auth/status":
                     if not self._enforce_access(require_auth_if_intranet=True):
                         return
@@ -2137,7 +2405,8 @@ class HostingManager:
                     check_reach = qs.get("check_reachability", ["0"])[0] in ("1", "true", "yes")
                     accts = manager.list_accounts_safe(is_loopback_client=self._client_is_loopback())
                     payload_auth = {
-                        **auth_security_summary(),
+                        **auth_security_summary(state_dir=manager.state_dir),
+                        "browsers": detect_installed_browsers(),
                         "account_count": len(accts.get("accounts") or []),
                         "default_account": accts.get("default_account"),
                     }
@@ -2153,7 +2422,12 @@ class HostingManager:
                     reason = qs.get("reason", [""])[0]
                     acct_q = qs.get("account", [""])[0]
                     st = manager.status(is_loopback_client=self._client_is_loopback())
-                    body = render_setup_html(st, reason=reason, account=acct_q).encode("utf-8")
+                    body = render_setup_html(
+                        st,
+                        reason=reason,
+                        account=acct_q,
+                        state_dir=manager.state_dir,
+                    ).encode("utf-8")
                     self._send_bytes(HTTPStatus.OK, body, "text/html; charset=utf-8")
                     return
 
@@ -2254,6 +2528,26 @@ class HostingManager:
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
 
+                if path == "/api/v1/auth/browser":
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Browser preference updates are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        res = set_preferred_browser(
+                            str(body.get("browser") or ""),
+                            state_dir=manager.state_dir,
+                        )
+                        self._send_json({"status": "ok", **res})
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
+
                 if path in ("/api/v1/app/install", "/api/v1/app/dismiss-install", "/api/v1/app/open", "/api/v1/setup/launch"):
                     if not self._client_is_loopback():
                         self._send_json(
@@ -2280,6 +2574,7 @@ class HostingManager:
                             prefer_installed=False,
                             delegated=True,
                             hosting_manager=manager,
+                            browser=str(body.get("browser") or "") or None,
                         )
                         self._send_json(res)
                         return
@@ -2290,6 +2585,7 @@ class HostingManager:
                             port=active_port,
                             state_dir=manager.state_dir,
                             create_desktop_shortcut=bool(body.get("create_desktop_shortcut", True)),
+                            browser=str(body.get("browser") or "") or None,
                         )
                         status_code = HTTPStatus.OK if res.get("installed") else HTTPStatus.BAD_REQUEST
                         self._send_json(res, status=status_code)
@@ -2311,6 +2607,7 @@ class HostingManager:
                             prefer_installed=bool(body.get("prefer_installed", True)),
                             delegated=True,
                             hosting_manager=manager,
+                            browser=str(body.get("browser") or "") or None,
                         )
                         self._send_json(res)
                         return
@@ -2338,6 +2635,7 @@ class HostingManager:
                                 authuser=int(body.get("authuser", 0) or 0),
                                 make_default=bool(body.get("make_default", False)),
                                 timeout_seconds=int(body.get("timeout_seconds", 180) or 180),
+                                browser=str(body.get("browser") or "") or None,
                             )
                             self._send_json(res)
                             return

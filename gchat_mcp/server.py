@@ -26,10 +26,13 @@ from .auth import (
     auth_security_summary,
     browser_login_web_session,
     connect_service_account,
+    detect_installed_browsers,
     detect_system_browser_channel,
     get_env_sources_summary,
+    get_preferred_browser,
     oauth_login_loopback,
     resolve_oauth_client_file,
+    set_preferred_browser,
     setup_oauth_client,
     write_antigravity_oauth_auth_json,
 )
@@ -99,10 +102,12 @@ def chat_doctor() -> dict[str, Any]:
         "state_dir": str(store.state_dir),
         "browser_channel": channel,
         "browser_path": browser_path,
+        "preferred_browser": get_preferred_browser(store.state_dir),
+        "installed_browsers": detect_installed_browsers(),
         "playwright_installed": playwright_ok,
         "gcloud_installed": bool(shutil.which("gcloud")),
         "has_shared_oauth_client": store.shared_oauth_client_file.exists(),
-        "auth_security": auth_security_summary(),
+        "auth_security": auth_security_summary(state_dir=store.state_dir),
         "default_account": store.get_default_alias(),
         "accounts": [a.safe_dict() for a in store.list_accounts()],
         "env_sources": get_env_sources_summary(),
@@ -148,6 +153,7 @@ def connect_account(
     headless: bool = False,
     make_default: bool = False,
     timeout_seconds: int = 180,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Connect a Google Chat account and store tokens/session cookies privately.
 
@@ -161,8 +167,11 @@ def connect_account(
         headless: For web mode, set True for silent session refresh after initial login.
         make_default: Set this account as the default account.
         timeout_seconds: Interactive login timeout in seconds (default 180).
+        browser: Optional system browser choice ('chrome', 'msedge', 'brave', 'vivaldi', 'firefox', 'system', or executable path).
     """
     m = mode.strip().lower()
+    if browser and browser.strip().lower() != "auto":
+        set_preferred_browser(browser, state_dir=store.state_dir)
     if m == "web":
         return browser_login_web_session(
             store,
@@ -171,6 +180,7 @@ def connect_account(
             headless=headless,
             timeout_seconds=timeout_seconds,
             make_default=make_default,
+            browser=browser,
         )
     if m == "oauth":
         return oauth_login_loopback(
@@ -180,6 +190,7 @@ def connect_account(
             scopes=scopes,
             timeout_seconds=timeout_seconds,
             make_default=make_default,
+            browser=browser,
         )
     if m == "service_account":
         if not credentials_path:
@@ -227,6 +238,7 @@ def setup_oauth(
     make_default: bool = False,
     timeout_seconds: int = 180,
     sync_antigravity_auth_json: bool = True,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Create or import a reusable Google Chat OAuth Desktop client JSON (zero secret leakage)."""
     return setup_oauth_client(
@@ -245,6 +257,7 @@ def setup_oauth(
         make_default=make_default,
         timeout_seconds=timeout_seconds,
         sync_antigravity_auth_json=sync_antigravity_auth_json,
+        browser=browser,
     )
 
 
@@ -1480,14 +1493,19 @@ def manage_hosting(
 def open_dashboard(
     prefer_installed: bool = True,
     port: int | None = None,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Start the Sanctuary Dashboard server if needed and launch it as a native desktop app window.
 
     Args:
         prefer_installed: Launch the installed local PWA / desktop app shortcut first when present (default True).
         port: Optional port override for the Sanctuary Dashboard server (default 8788).
+        browser: Optional Chromium browser choice ('chrome', 'msedge', 'brave', etc.).
     """
-    return open_dashboard_window(prefer_installed=prefer_installed, port=port)
+    kwargs: dict[str, Any] = {"prefer_installed": prefer_installed, "port": port}
+    if browser:
+        kwargs["browser"] = browser
+    return open_dashboard_window(**kwargs)
 
 
 @mcp.tool(
@@ -1495,7 +1513,7 @@ def open_dashboard(
     description=(
         "Start Roshi's Google Chat Sanctuary Dashboard if needed and open the single-window "
         "Account Access Setup flow (https://roshi.chat.local/setup) in the user's real desktop "
-        "for Zero-GCP Web Sign-In or Workspace OAuth 2.0 setup."
+        "for Zero-GCP Web Sign-In or Workspace OAuth 2.0 setup, with system browser selection."
     ),
     annotations=ToolAnnotations(
         title="Open Account Access Setup Window",
@@ -1509,6 +1527,7 @@ def open_account_setup(
     account: str | None = None,
     reason: str = "",
     port: int | None = None,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Launch the single-window Account Access Setup UI at /setup on the user's desktop."""
     import urllib.parse
@@ -1523,6 +1542,7 @@ def open_account_setup(
         start_path=start_path,
         prefer_installed=False,
         port=port,
+        browser=browser,
     )
 
 

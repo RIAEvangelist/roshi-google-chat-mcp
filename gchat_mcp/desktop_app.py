@@ -154,27 +154,45 @@ def get_desktop_session_info() -> dict[str, Any]:
     return info
 
 
-def find_app_mode_browser() -> tuple[str | None, str]:
-    """Locate Edge, Chrome, Brave, or Chromium supporting chromeless `--app=<url>` windows."""
+def find_app_mode_browser(
+    browser: str | None = None,
+    *,
+    state_dir: Path | str | None = None,
+) -> tuple[str | None, str]:
+    """Locate Chrome, Brave, Edge, or Chromium supporting chromeless `--app=<url>` windows.
+
+    Honors an explicit `browser` argument or the user's saved `preferred_browser` from
+    `auth_preferences.json`, and prefers Google Chrome ahead of Edge by default.
+    """
+    try:
+        from .auth import resolve_browser_choice
+
+        chosen = resolve_browser_choice(browser, state_dir=state_dir, require_chromium=True)
+        exe = chosen.get("executable_path")
+        if exe and Path(exe).is_file():
+            return (str(exe), str(chosen.get("name") or Path(exe).stem))
+    except Exception:
+        pass
+
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         candidates = [
-            (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
-            (r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
             (r"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome"),
             (r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", "Google Chrome"),
             (str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe"), "Google Chrome"),
-            (str(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe"), "Microsoft Edge"),
             (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "Brave"),
             (str(Path(local_app) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"), "Brave"),
+            (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
+            (r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "Microsoft Edge"),
+            (str(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe"), "Microsoft Edge"),
         ]
         for exe, label in candidates:
             if Path(exe).is_file():
                 return (exe, label)
         for bin_name, label in (
-            ("msedge", "Microsoft Edge"),
             ("chrome", "Google Chrome"),
             ("brave", "Brave"),
+            ("msedge", "Microsoft Edge"),
         ):
             found = shutil.which(bin_name)
             if found:
@@ -182,8 +200,8 @@ def find_app_mode_browser() -> tuple[str | None, str]:
     elif sys.platform == "darwin":
         candidates = [
             ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Google Chrome"),
-            ("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Microsoft Edge"),
             ("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"),
+            ("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Microsoft Edge"),
             ("/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"),
         ]
         for exe, label in candidates:
@@ -193,11 +211,11 @@ def find_app_mode_browser() -> tuple[str | None, str]:
         for bin_name, label in (
             ("google-chrome", "Google Chrome"),
             ("google-chrome-stable", "Google Chrome"),
+            ("brave-browser", "Brave"),
             ("microsoft-edge", "Microsoft Edge"),
             ("microsoft-edge-stable", "Microsoft Edge"),
             ("chromium", "Chromium"),
             ("chromium-browser", "Chromium"),
-            ("brave-browser", "Brave"),
         ):
             found = shutil.which(bin_name)
             if found:
@@ -404,7 +422,7 @@ def find_installed_pwa_or_app(
                 source = str(saved.get("source") or "roshi_desktop_app")
 
     installed = bool(launch_path)
-    browser_exe, browser_name = find_app_mode_browser()
+    browser_exe, browser_name = find_app_mode_browser(state_dir=sdir)
 
     return {
         "installed": installed,
@@ -609,6 +627,7 @@ def install_local_desktop_app(
     logo_path: Path | str | None = None,
     state_dir: Path | str | None = None,
     create_desktop_shortcut: bool = True,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Install OS-native Start Menu / Desktop app shortcuts and persist `app_install.json` (0600)."""
     sdir = resolve_state_dir(state_dir)
@@ -618,7 +637,7 @@ def install_local_desktop_app(
     profile_dir = sdir / "desktop_app_profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
 
-    browser_exe, browser_name = find_app_mode_browser()
+    browser_exe, browser_name = find_app_mode_browser(browser=browser, state_dir=sdir)
     icon_path: Path | None = None
     if logo.is_file():
         try:
@@ -774,17 +793,19 @@ def _delegate_open_via_loopback(
     *,
     prefer_installed: bool = True,
     start_path: str = "/",
+    browser: str | None = None,
     timeout: float = 3.0,
 ) -> dict[str, Any] | None:
     """Delegate desktop window opening to a running hosting daemon on the user's Default desktop."""
     url = f"http://127.0.0.1:{int(port)}/api/v1/app/open"
-    payload = json.dumps(
-        {
-            "delegated": True,
-            "prefer_installed": bool(prefer_installed),
-            "start_path": start_path,
-        }
-    ).encode("utf-8")
+    payload_dict: dict[str, Any] = {
+        "delegated": True,
+        "prefer_installed": bool(prefer_installed),
+        "start_path": start_path,
+    }
+    if browser:
+        payload_dict["browser"] = browser
+    payload = json.dumps(payload_dict).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
@@ -980,6 +1001,7 @@ def open_dashboard_window(
     wait_for_promote: bool = False,
     delegated: bool = False,
     hosting_manager: Any = None,
+    browser: str | None = None,
 ) -> dict[str, Any]:
     """Ensure the Sanctuary Dashboard server is running and open it as a native desktop app window.
 
@@ -1023,6 +1045,7 @@ def open_dashboard_window(
                 active_port,
                 prefer_installed=prefer_installed,
                 start_path=clean_path,
+                browser=browser,
             )
             if delegated_res and delegated_res.get("launched"):
                 return delegated_res
@@ -1074,8 +1097,8 @@ def open_dashboard_window(
                 "installed_app": installed_info,
             }
 
-    # 4. Fallback: launch Edge / Chrome / Brave in chromeless `--app=<url>` desktop mode
-    exe, browser_name = find_app_mode_browser()
+    # 4. Fallback: launch Chrome / Brave / Edge in chromeless `--app=<url>` desktop mode
+    exe, browser_name = find_app_mode_browser(browser=browser, state_dir=sdir)
     if not exe:
         return {
             "status": "no_browser",

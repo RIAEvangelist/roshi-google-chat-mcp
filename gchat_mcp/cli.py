@@ -27,9 +27,13 @@ from .auth import (
     AccountStore,
     browser_login_web_session,
     connect_service_account,
+    detect_installed_browsers,
     get_env_sources_summary,
+    get_preferred_browser,
     oauth_login_loopback,
+    resolve_browser_choice,
     resolve_oauth_client_file,
+    set_preferred_browser,
     setup_oauth_client,
     write_antigravity_oauth_auth_json,
 )
@@ -67,7 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument("--subject", default="", help="Delegated Workspace email for service_account")
     p_login.add_argument("--headless", action="store_true")
     p_login.add_argument("--default", action="store_true", dest="make_default")
+    p_login.add_argument("--browser", default=None, help="System browser choice (chrome, msedge, brave, firefox, system, or path)")
     auth_sub.add_parser("list", help="List connected accounts")
+    auth_sub.add_parser("browsers", help="List installed system browsers and active default")
+    p_sb = auth_sub.add_parser("set-browser", help="Set default sign-in browser (e.g. chrome, msedge, brave, auto)")
+    p_sb.add_argument("browser")
     p_rm = auth_sub.add_parser("remove", help="Remove an account profile")
     p_rm.add_argument("account")
     p_so = auth_sub.add_parser("setup-oauth", help="Create/import reusable Google Chat OAuth credentials.json")
@@ -81,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_so.add_argument("--connect", action="store_true", help="Immediately launch OAuth login after saving")
     p_so.add_argument("--alias", default=None)
     p_so.add_argument("--default", action="store_true", dest="make_default")
+    p_so.add_argument("--browser", default=None, help="System browser choice for Cloud Console / OAuth sign-in")
     p_so.add_argument("--no-sync-antigravity", action="store_true", help="Do not sync local Antigravity plugin auth.json")
 
     # accounts (unified multi-account & label management)
@@ -245,9 +254,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_hmcp.add_argument("--no-dashboard", action="store_true", help="Do not start companion Sanctuary Dashboard")
     p_hopen = h_sub.add_parser("open-dashboard", help="Start the Sanctuary Dashboard if needed and open it as a native desktop app window")
     p_hopen.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
-    p_hopen.add_argument("--no-prefer-installed", action="store_true", help="Open chromeless Edge/Chrome --app window instead of installed PWA/shortcut")
+    p_hopen.add_argument("--browser", default=None, help="Chromium browser choice (chrome, msedge, brave, etc.)")
+    p_hopen.add_argument("--no-prefer-installed", action="store_true", help="Open chromeless Chrome/Edge --app window instead of installed PWA/shortcut")
     p_hinst = h_sub.add_parser("install-app", help="Install Roshi's Google Chat as a native local desktop app shortcut")
     p_hinst.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hinst.add_argument("--browser", default=None, help="Chromium browser choice for desktop shortcut")
     p_hinst.add_argument("--no-desktop-shortcut", action="store_true", help="Skip creating a Desktop shortcut")
 
     p_smcp = sub.add_parser("serve-mcp-http", help="Run MCP server over Streamable HTTP transport (alias for hosting serve-mcp-http)")
@@ -283,6 +294,18 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
             return 0
+        if args.auth_cmd == "browsers":
+            _print_json(
+                {
+                    "preferred_browser": get_preferred_browser(store.state_dir),
+                    "effective_browser": resolve_browser_choice(None, state_dir=store.state_dir, require_chromium=False),
+                    "browsers": detect_installed_browsers(),
+                }
+            )
+            return 0
+        if args.auth_cmd == "set-browser":
+            _print_json(set_preferred_browser(args.browser, state_dir=store.state_dir))
+            return 0
         if args.auth_cmd == "remove":
             _print_json(store.remove_account(args.account))
             return 0
@@ -302,20 +325,32 @@ def main(argv: list[str] | None = None) -> int:
                     alias=args.alias,
                     make_default=args.make_default,
                     sync_antigravity_auth_json=not args.no_sync_antigravity,
+                    browser=args.browser,
                 )
             )
             return 0
         if args.auth_cmd == "login":
+            if args.browser and args.browser.strip().lower() != "auto":
+                set_preferred_browser(args.browser, state_dir=store.state_dir)
             if args.mode == "web":
                 _print_json(
                     browser_login_web_session(
-                        store, alias=args.alias, authuser=args.authuser, headless=args.headless, make_default=args.make_default
+                        store,
+                        alias=args.alias,
+                        authuser=args.authuser,
+                        headless=args.headless,
+                        make_default=args.make_default,
+                        browser=args.browser,
                     )
                 )
             elif args.mode == "oauth":
                 _print_json(
                     oauth_login_loopback(
-                        store, credentials_path=args.credentials, alias=args.alias, make_default=args.make_default
+                        store,
+                        credentials_path=args.credentials,
+                        alias=args.alias,
+                        make_default=args.make_default,
+                        browser=args.browser,
                     )
                 )
             elif args.mode == "service_account":
@@ -533,21 +568,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         if args.h_cmd == "open-dashboard":
-            _print_json(
-                open_dashboard_window(
-                    port=args.port,
-                    prefer_installed=not args.no_prefer_installed,
-                )
-            )
+            open_kw: dict[str, Any] = {
+                "port": args.port,
+                "prefer_installed": not args.no_prefer_installed,
+            }
+            if args.browser:
+                open_kw["browser"] = args.browser
+            _print_json(open_dashboard_window(**open_kw))
             return 0
         if args.h_cmd == "install-app":
-            _print_json(
-                install_local_desktop_app(
-                    port=args.port if args.port is not None else mgr.load_config().port,
-                    state_dir=mgr.state_dir,
-                    create_desktop_shortcut=not args.no_desktop_shortcut,
-                )
-            )
+            inst_kw: dict[str, Any] = {
+                "port": args.port if args.port is not None else mgr.load_config().port,
+                "state_dir": mgr.state_dir,
+                "create_desktop_shortcut": not args.no_desktop_shortcut,
+            }
+            if args.browser:
+                inst_kw["browser"] = args.browser
+            _print_json(install_local_desktop_app(**inst_kw))
             return 0
 
     if args.cmd == "serve-mcp-http":

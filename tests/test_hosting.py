@@ -744,16 +744,17 @@ def test_silent_headless_refresh_helper_and_client_auto_retry(tmp_path: Path) ->
 def test_single_window_setup_route_and_auth_status(tmp_path: Path) -> None:
     mgr = hosting.HostingManager(state_dir=tmp_path)
     try:
-        st = mgr.start(port=0)
+        st = mgr.start(port=0, sync_server_manager=False)
         port = st["port"]
 
-        # GET /setup renders single-window Account Access Setup with compact 3-row info strip
-        # and navigates back to `/` in the same window (never window.close or target="_blank")
+        # GET /setup renders single-window Account Access Setup with compact 3-row info strip,
+        # system browser selector, and navigates back to `/` in the same window
         code, body, _ = _http_call(port, "/setup?reason=reauth&account=work")
         assert code == 200
         assert "Account Access Setup" in body
         assert "Re-authentication required" in body
         assert "work" in body
+        assert 'id="setup-browser"' in body
         assert 'href="/"' in body
         assert "window.close(" not in body
         assert 'target="_blank"' not in body
@@ -765,6 +766,7 @@ def test_single_window_setup_route_and_auth_status(tmp_path: Path) -> None:
         assert data["setup_url"] == "https://roshi.chat.local/setup"
         assert data["heartbeat_mode"] == "on_demand_reachability_gated"
         assert "crypto_backend" in data
+        assert "browsers" in data
 
         # POST /api/v1/setup/launch delegates cleanly on loopback
         with mock.patch(
@@ -775,11 +777,128 @@ def test_single_window_setup_route_and_auth_status(tmp_path: Path) -> None:
                 port,
                 "/api/v1/setup/launch",
                 method="POST",
-                payload={"reason": "reauth", "account": "work"},
+                payload={"reason": "reauth", "account": "work", "browser": "chrome"},
             )
             assert code3 == 200
             assert json.loads(body3)["status"] == "launched"
             mock_open.assert_called_once()
             assert mock_open.call_args.kwargs["start_path"] == "/setup?reason=reauth&account=work"
+            assert mock_open.call_args.kwargs["browser"] == "chrome"
     finally:
         mgr.stop()
+
+
+def test_system_browser_selection_and_persistence(tmp_path: Path) -> None:
+    fake_chrome = tmp_path / "chrome.exe"
+    fake_edge = tmp_path / "msedge.exe"
+    fake_firefox = tmp_path / "firefox.exe"
+    fake_chrome.write_text("", encoding="utf-8")
+    fake_edge.write_text("", encoding="utf-8")
+    fake_firefox.write_text("", encoding="utf-8")
+
+    fake_browsers = [
+        {
+            "id": "chrome",
+            "name": "Google Chrome",
+            "executable_path": str(fake_chrome),
+            "playwright_channel": "chrome",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_oauth": True,
+            "supports_app_window": True,
+            "source": "known_path",
+        },
+        {
+            "id": "msedge",
+            "name": "Microsoft Edge",
+            "executable_path": str(fake_edge),
+            "playwright_channel": "msedge",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_oauth": True,
+            "supports_app_window": True,
+            "source": "known_path",
+        },
+        {
+            "id": "firefox",
+            "name": "Mozilla Firefox",
+            "executable_path": str(fake_firefox),
+            "playwright_channel": None,
+            "is_chromium": False,
+            "supports_web_session": False,
+            "supports_oauth": True,
+            "supports_app_window": False,
+            "source": "known_path",
+        },
+    ]
+
+    with mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers):
+        # Default auto picks Chrome first
+        resolved = auth.resolve_browser_choice(None, state_dir=tmp_path, require_chromium=True)
+        assert resolved["id"] == "chrome"
+
+        # Persisting preferred browser saves to auth_preferences.json and is respected
+        saved = auth.set_preferred_browser("msedge", state_dir=tmp_path)
+        assert saved["preferred_browser"] == "msedge"
+        assert auth.get_preferred_browser(tmp_path) == "msedge"
+        assert auth.resolve_browser_choice(None, state_dir=tmp_path)["id"] == "msedge"
+
+        # Switching back to Chrome updates preference
+        auth.set_preferred_browser("Google Chrome", state_dir=tmp_path)
+        assert auth.get_preferred_browser(tmp_path) == "chrome"
+
+        # Firefox works for OAuth (require_chromium=False) but raises helpful ValueError for Web Session
+        assert auth.resolve_browser_choice("firefox", state_dir=tmp_path, require_chromium=False)["id"] == "firefox"
+        with pytest.raises(ValueError, match="Workspace OAuth 2.0"):
+            auth.resolve_browser_choice("firefox", state_dir=tmp_path, require_chromium=True)
+
+        # open_url_in_browser launches the exact chosen executable
+        with mock.patch.object(auth.subprocess, "Popen") as mock_popen:
+            res = auth.open_url_in_browser("https://accounts.google.com/test", browser="chrome", state_dir=tmp_path)
+            assert res["opened"] is True
+            assert res["browser"]["id"] == "chrome"
+            mock_popen.assert_called_once()
+            assert mock_popen.call_args.args[0] == [str(fake_chrome), "https://accounts.google.com/test"]
+
+        # HTTP API endpoints GET /api/v1/auth/browsers and POST /api/v1/auth/browser work end-to-end
+        mgr = hosting.HostingManager(state_dir=tmp_path)
+        try:
+            st = mgr.start(port=0, sync_server_manager=False)
+            port = st["port"]
+            with mock.patch.object(hosting, "detect_installed_browsers", return_value=fake_browsers):
+                code, body, _ = _http_call(port, "/api/v1/auth/browsers")
+                assert code == 200
+                bdata = json.loads(body)
+                assert len(bdata["browsers"]) == 3
+                assert bdata["preferred_browser"] == "chrome"
+
+                code2, body2, _ = _http_call(
+                    port,
+                    "/api/v1/auth/browser",
+                    method="POST",
+                    payload={"browser": "msedge"},
+                )
+                assert code2 == 200
+                assert json.loads(body2)["preferred_browser"] == "msedge"
+
+                # Non-loopback POST /api/v1/auth/browser is rejected with 403
+                code3, _, _ = _http_call(
+                    port,
+                    "/api/v1/auth/browser",
+                    method="POST",
+                    payload={"browser": "chrome"},
+                    headers={"X-Forwarded-For": "192.168.1.50"},
+                )
+                assert code3 == 403
+
+                # Incompatible browser on /api/v1/accounts/connect (firefox + web) returns 400 fast
+                code4, body4, _ = _http_call(
+                    port,
+                    "/api/v1/accounts/connect",
+                    method="POST",
+                    payload={"alias": "personal", "mode": "web", "browser": "firefox"},
+                )
+                assert code4 == 400
+                assert "Workspace OAuth 2.0" in json.loads(body4)["error"]
+        finally:
+            mgr.stop()

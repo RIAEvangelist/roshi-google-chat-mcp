@@ -548,6 +548,7 @@ def _has_devtools_port_file(browser_id: str) -> bool:
 def _wake_live_browser_for_cdp(
     browser_id: str,
     *,
+    wake_url: str = "https://roshi.chat.local/",
     state_dir: Path | str | None = None,
     wait_seconds: float = 8.0,
 ) -> dict[str, Any] | None:
@@ -557,7 +558,7 @@ def _wake_live_browser_for_cdp(
         return live
     if not _has_devtools_port_file(browser_id):
         return None
-    open_url_in_browser("about:blank", browser=browser_id, state_dir=state_dir)
+    open_url_in_browser(wake_url, browser=browser_id, state_dir=state_dir)
     deadline = time.time() + max(2.0, float(wait_seconds))
     while time.time() < deadline:
         live = detect_live_browser_cdp(browser_id)
@@ -2069,7 +2070,7 @@ def browser_login_web_session(
         bid_str = str(chosen_browser.get("id") or "")
         live_cdp = detect_live_browser_cdp(bid_str)
         if live_cdp is None:
-            live_cdp = _wake_live_browser_for_cdp(bid_str, state_dir=store.state_dir)
+            live_cdp = _wake_live_browser_for_cdp(bid_str, wake_url=target_url, state_dir=store.state_dir)
         if use_live_browser is True and live_cdp is None:
             setup_guide = open_remote_debugging_setup(
                 str(chosen_browser.get("id") or ""),
@@ -2098,14 +2099,25 @@ def browser_login_web_session(
                     timeout=60_000,
                 )
                 page = None
+                opened_temp_tab = False
                 try:
                     context = cdp_browser.contexts[0] if cdp_browser.contexts else cdp_browser.new_context()
-                    page = context.new_page()
+                    existing_pages = list(getattr(context, "pages", []) or [])
+                    reusable = next(
+                        (pg for pg in existing_pages if str(getattr(pg, "url", "") or "").startswith(target_url)),
+                        None,
+                    )
+                    if reusable is not None:
+                        page = reusable
+                    else:
+                        page = context.new_page()
+                        opened_temp_tab = True
                     try:
                         page.bring_to_front()
                     except Exception:
                         pass
-                    page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
+                    if opened_temp_tab or not str(getattr(page, "url", "") or "").startswith(target_url):
+                        page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
                     captured_cookies, detected_email = _poll_google_chat_session(
                         context,
                         page,
@@ -2114,9 +2126,16 @@ def browser_login_web_session(
                     )
                     auth_source = "live_browser_cdp"
                 finally:
-                    if page is not None:
+                    if page is not None and opened_temp_tab:
                         try:
-                            page.close()
+                            other_pages = [
+                                pg for pg in (getattr(context, "pages", []) or [])
+                                if pg is not page and str(getattr(pg, "url", "") or "") != "about:blank"
+                            ]
+                            if other_pages or not getattr(context, "pages", None):
+                                page.close()
+                            else:
+                                page.goto("https://roshi.chat.local/", wait_until="domcontentloaded", timeout=10_000)
                         except Exception:
                             pass
                     try:

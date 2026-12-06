@@ -288,7 +288,11 @@ class HostingConfig:
         )
 
 
-def _default_service_metadata(*, state_dir: Path | str | None = None) -> dict[str, Any]:
+def _default_service_metadata(
+    *,
+    state_dir: Path | str | None = None,
+    vault_dir: Path | str | None = None,
+) -> dict[str, Any]:
     """Collect safe service metadata without ever touching secrets, tokens, or message bodies."""
     try:
         from .policy import PrivacyPolicy
@@ -300,7 +304,7 @@ def _default_service_metadata(*, state_dir: Path | str | None = None) -> dict[st
         store = AccountStore(state_dir=resolved_dir)
         accounts = store.list_accounts()
         webhooks = store.list_webhooks()
-        vault = ChatVault(policy=policy)
+        vault = ChatVault(vault_dir=vault_dir, policy=policy)
         vstats = vault.stats()
         watcher = ChatWatchEngine(client=None, vault=vault, policy=policy, state_dir=resolved_dir)  # type: ignore[arg-type]
         return {
@@ -1696,6 +1700,175 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .modal-status-msg {{ font-size: 0.84rem; color: var(--muted); margin-top: 8px; }}
     .modal-status-msg.err {{ color: var(--red); }}
     .modal-status-msg.ok {{ color: var(--green); }}
+    /* Sanctuary Google Chat Explorer */
+    .chat-workspace {{ margin-bottom: 20px; }}
+    .chat-toolbar {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
+    }}
+    .chat-acct-pills {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+    .acct-filter-pill {{
+      padding: 5px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      border: 1px solid var(--border); background: rgba(8, 16, 28, 0.7); color: var(--muted);
+    }}
+    .acct-filter-pill.active {{
+      border-color: var(--gold-bright); background: rgba(212, 168, 83, 0.18); color: var(--gold-bright);
+    }}
+    .acct-filter-pill:focus-visible, .space-item:focus-visible, .type-tab:focus-visible {{
+      outline: 2px solid var(--cyan); outline-offset: 2px;
+    }}
+    search.chat-search-wrap {{ display: block; flex: 1; min-width: 260px; }}
+    .chat-search-form {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%;
+    }}
+    .chat-search-form input[type="search"] {{
+      flex: 1; min-width: 190px; background: #08101c; color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px; padding: 8px 12px;
+      font-size: 0.88rem; font-family: var(--sans);
+    }}
+    .chat-search-form input[type="search"]:focus {{ outline: none; border-color: var(--cyan); }}
+    .regex-toggle {{
+      display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--muted);
+      cursor: pointer; user-select: none; padding: 4px 6px;
+    }}
+    .reauth-banner {{
+      display: none; padding: 11px 14px; border-radius: 12px; margin-bottom: 12px;
+      background: rgba(251, 191, 36, 0.10); border: 1px solid rgba(251, 191, 36, 0.42);
+      color: #fde68a; font-size: 0.84rem;
+    }}
+    .reauth-banner.active {{ display: block; }}
+    .reauth-links {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }}
+    .reauth-link-btn {{
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 11px; border-radius: 8px; font-size: 0.8rem; font-weight: 600;
+      background: rgba(212, 168, 83, 0.18); border: 1px solid var(--gold-bright);
+      color: var(--gold-bright); text-decoration: none;
+    }}
+    .reauth-link-btn:hover {{ background: rgba(212, 168, 83, 0.30); text-decoration: none; }}
+    .chat-split {{
+      display: grid; grid-template-columns: 300px 1fr; gap: 14px; min-height: 470px;
+    }}
+    @media (max-width: 840px) {{ .chat-split {{ grid-template-columns: 1fr; }} }}
+    .spaces-pane, .messages-pane {{
+      display: flex; flex-direction: column; border-radius: 14px;
+      background: rgba(8, 16, 28, 0.72); border: 1px solid var(--border);
+      overflow: hidden; min-height: 440px; max-height: 620px;
+    }}
+    .spaces-pane-head {{
+      padding: 10px 11px; border-bottom: 1px solid var(--border);
+      background: rgba(15, 25, 41, 0.88); display: flex; flex-direction: column; gap: 8px;
+    }}
+    .spaces-pane-head input[type="search"] {{
+      width: 100%; background: #08101c; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+      font-size: 0.83rem; font-family: var(--sans);
+    }}
+    .spaces-pane-head input[type="search"]:focus {{ outline: none; border-color: var(--cyan); }}
+    .space-type-tabs {{ display: flex; gap: 6px; }}
+    .type-tab {{
+      flex: 1; padding: 5px 8px; border-radius: 7px; font-size: 0.75rem; font-weight: 600;
+      border: 1px solid var(--border); background: transparent; color: var(--muted);
+    }}
+    .type-tab.active {{
+      border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); color: var(--cyan);
+    }}
+    .spaces-list {{
+      flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }}
+    .space-item {{
+      width: 100%; text-align: left; padding: 10px 11px; border-radius: 10px;
+      border: 1px solid rgba(212, 168, 83, 0.14); background: rgba(21, 34, 56, 0.45);
+      color: var(--text); display: flex; flex-direction: column; gap: 4px;
+    }}
+    .space-item:hover {{ border-color: rgba(56, 189, 248, 0.45); transform: none; }}
+    .space-item.active {{
+      border-color: var(--gold-bright); background: rgba(212, 168, 83, 0.14);
+    }}
+    .space-item-top {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+    .space-item-name {{
+      font-weight: 650; font-size: 0.88rem; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }}
+    .space-unread-dot {{
+      width: 8px; height: 8px; border-radius: 50%; background: var(--cyan); flex-shrink: 0;
+    }}
+    .space-item-meta {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      font-size: 0.73rem; color: var(--muted);
+    }}
+    .messages-head {{
+      padding: 11px 14px; border-bottom: 1px solid var(--border);
+      background: rgba(15, 25, 41, 0.88);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }}
+    .messages-head-title {{ font-weight: 700; font-size: 0.96rem; color: var(--gold-bright); }}
+    .messages-head-sub {{ font-size: 0.76rem; color: var(--muted); margin-top: 2px; }}
+    .messages-feed {{
+      flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    }}
+    .chat-empty {{
+      margin: auto; text-align: center; padding: 26px 18px; color: var(--muted);
+      font-size: 0.88rem; max-width: 420px; line-height: 1.5;
+    }}
+    .msg-card {{
+      padding: 10px 13px; border-radius: 12px; max-width: 92%;
+      background: rgba(21, 34, 56, 0.78); border: 1px solid rgba(147, 164, 189, 0.18);
+      display: flex; flex-direction: column; gap: 5px;
+    }}
+    .msg-card.outgoing {{
+      align-self: flex-end;
+      background: linear-gradient(155deg, rgba(212, 168, 83, 0.16), rgba(56, 189, 248, 0.08));
+      border-color: rgba(212, 168, 83, 0.42);
+    }}
+    .msg-meta {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 0.75rem; color: var(--muted);
+    }}
+    .msg-sender {{ font-weight: 700; color: var(--cyan); }}
+    .msg-card.outgoing .msg-sender {{ color: var(--gold-bright); }}
+    .msg-body {{
+      font-size: 0.9rem; color: var(--text); white-space: pre-wrap; word-break: break-word; line-height: 1.46;
+    }}
+    .msg-tags {{ display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 2px; }}
+    .msg-tag {{
+      font-size: 0.7rem; padding: 2px 7px; border-radius: 999px;
+      background: rgba(8, 16, 28, 0.7); border: 1px solid var(--border); color: var(--muted);
+    }}
+    .msg-tag.deleted {{ border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }}
+    .msg-reply-btn {{
+      padding: 2px 8px; font-size: 0.72rem; border-radius: 6px;
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+    }}
+    .msg-reply-btn:hover {{ color: var(--cyan); border-color: var(--cyan); transform: none; }}
+    .search-result-card {{
+      padding: 11px 13px; border-radius: 12px;
+      background: rgba(21, 34, 56, 0.76); border: 1px solid rgba(56, 189, 248, 0.28);
+      display: flex; flex-direction: column; gap: 6px;
+    }}
+    .composer-box {{
+      border-top: 1px solid var(--border); padding: 11px 13px;
+      background: rgba(15, 25, 41, 0.92); display: flex; flex-direction: column; gap: 8px;
+    }}
+    .composer-target {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 0.76rem; color: var(--muted);
+    }}
+    .composer-box textarea {{
+      width: 100%; resize: vertical; min-height: 54px; max-height: 160px;
+      background: #08101c; color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 11px; font-size: 0.9rem; font-family: var(--sans);
+    }}
+    .composer-box textarea:focus {{ outline: none; border-color: var(--cyan); }}
+    .composer-actions {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }}
+    .composer-preview {{
+      display: none; padding: 9px 11px; border-radius: 9px; font-size: 0.8rem;
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #dbeafe; white-space: pre-wrap; word-break: break-word; font-family: var(--mono);
+    }}
+    .composer-preview.active {{ display: block; }}
+    .composer-preview.err {{
+      background: rgba(248, 113, 113, 0.10); border-color: rgba(248, 113, 113, 0.45); color: #fecaca;
+    }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
   </style>
 </head>
@@ -1749,6 +1922,92 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         <div class="metric-label">Bearer Authentication</div>
         <div class="metric-val" id="m-auth">—</div>
         <div class="metric-note" id="m-token-preview">Masked preview only</div>
+      </div>
+    </section>
+
+    <section class="card chat-workspace" id="chat-explorer-section">
+      <h2>
+        <span>Google Chat Explorer &amp; Vault</span>
+        <span class="accounts-header-actions">
+          <span class="badge" id="chat-vault-badge">0 spaces · 0 msgs</span>
+          <button id="btn-reload-spaces" class="btn-sm" type="button">Reload</button>
+          <button id="btn-sync-all" class="primary btn-sm" type="button">Sync All Accounts</button>
+        </span>
+      </h2>
+
+      <div id="sync-mokugyo-loader" class="mokugyo-overlay" role="status" aria-live="polite" style="margin-bottom:12px;">
+        <div class="mokugyo-stage">
+          <span class="mokugyo-ripple"></span>
+          <img class="mokugyo-body" src="/assets/mokugyo.png" alt="Zen mokugyo" />
+          <img class="mokugyo-mallet" src="/assets/mokugyo-mallet.png" alt="Mallet" />
+        </div>
+        <div id="sync-mokugyo-text">Syncing Google Chat spaces &amp; messages…</div>
+      </div>
+
+      <div id="sync-reauth-banner" class="reauth-banner" role="status" aria-live="polite"></div>
+
+      <div class="chat-toolbar">
+        <div class="chat-acct-pills" id="chat-acct-pills" role="group" aria-label="Filter by account">
+          <button type="button" class="acct-filter-pill active" data-filter-acct="">All Accounts</button>
+        </div>
+        <search class="chat-search-wrap">
+          <form id="chat-search-form" class="chat-search-form">
+            <input id="chat-search-input" type="search" placeholder="Search vaulted messages (FTS5) or regex…" aria-label="Search vaulted Google Chat messages" />
+            <label class="regex-toggle"><input id="chat-search-regex" type="checkbox" /> Regex</label>
+            <button type="submit" class="btn-sm primary">Search</button>
+            <button type="button" id="btn-clear-search" class="btn-sm" style="display:none;">Clear</button>
+          </form>
+        </search>
+      </div>
+
+      <div class="chat-split">
+        <aside class="spaces-pane" aria-label="Google Chat spaces and direct messages">
+          <div class="spaces-pane-head">
+            <input id="space-filter-input" type="search" placeholder="Filter spaces &amp; DMs…" aria-label="Filter spaces by name" />
+            <div class="space-type-tabs" id="space-type-tabs" role="group" aria-label="Filter by space type">
+              <button type="button" class="type-tab active" data-space-type="">All</button>
+              <button type="button" class="type-tab" data-space-type="DIRECT_MESSAGE">DMs</button>
+              <button type="button" class="type-tab" data-space-type="SPACE">Spaces</button>
+            </div>
+          </div>
+          <div id="spaces-list" class="spaces-list">
+            <div class="chat-empty">Loading vaulted spaces…</div>
+          </div>
+        </aside>
+
+        <div class="messages-pane">
+          <div class="messages-head">
+            <div>
+              <div class="messages-head-title" id="active-space-title">Select a Space or DM</div>
+              <div class="messages-head-sub" id="active-space-sub">Click Sync All Accounts to pull your latest Google Chat spaces and messages into the local vault.</div>
+            </div>
+            <div class="accounts-header-actions">
+              <button type="button" id="btn-sync-space" class="btn-sm" style="display:none;">Sync Space</button>
+            </div>
+          </div>
+
+          <div id="messages-feed" class="messages-feed">
+            <div class="chat-empty">
+              Select a conversation on the left to read messages, use the search bar above to run full-text FTS5/regex queries across all accounts, or click <strong>Sync All Accounts</strong> to fetch new messages.
+            </div>
+          </div>
+
+          <form id="chat-composer-form" class="composer-box">
+            <div class="composer-target">
+              <span id="composer-target-label">Select a space to compose a message</span>
+              <span id="composer-thread-pill" style="display:none;"></span>
+            </div>
+            <textarea id="composer-text" rows="2" placeholder="Write a Google Chat message… (Ctrl+Enter to preview)" disabled></textarea>
+            <div class="composer-actions">
+              <span style="font-size:0.75rem;color:var(--muted);">Privacy policy &amp; local-loopback send guard active</span>
+              <div class="accounts-header-actions">
+                <button type="button" id="btn-preview-send" class="btn-sm" disabled>Preview (Dry Run)</button>
+                <button type="submit" id="btn-send-msg" class="primary btn-sm" disabled>Send Message</button>
+              </div>
+            </div>
+            <div id="composer-preview-box" class="composer-preview" role="status" aria-live="polite"></div>
+          </form>
+        </div>
       </div>
     </section>
 
@@ -1967,6 +2226,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
                 '<div class="account-meta">' + metaParts.map((m) => '<span>' + esc(m) + '</span>').join("") + '</div>' +
               '</div>' +
               '<div class="account-actions">' +
+                '<button type="button" class="btn-sm primary" data-acct-act="sync" data-alias="' + esc(alias) + '"' + disAttr + '>Sync</button>' +
                 (!isDef ? '<button type="button" class="btn-sm" data-acct-act="set_default" data-alias="' + esc(alias) + '"' + disAttr + '>Make Default</button>' : '') +
                 '<button type="button" class="btn-sm" data-acct-act="add_label" data-alias="' + esc(alias) + '"' + disAttr + '>+ Label</button>' +
                 '<button type="button" class="btn-sm" data-acct-act="refresh" data-alias="' + esc(alias) + '"' + disAttr + '>Silent Refresh</button>' +
@@ -1975,6 +2235,24 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             '</div>'
           );
         }}).join("");
+      }}
+
+      const acctPillsEl = document.getElementById("chat-acct-pills");
+      if (acctPillsEl) {{
+        const prevAcct = chatState.accountFilter || "";
+        const pillsHtml = ['<button type="button" class="acct-filter-pill' + (!prevAcct ? ' active' : '') + '" data-filter-acct="">All Accounts</button>']
+          .concat(accounts.map((a) => {{
+            const al = a.alias || "";
+            const activeCls = prevAcct === al ? " active" : "";
+            return '<button type="button" class="acct-filter-pill' + activeCls + '" data-filter-acct="' + esc(al) + '">' + esc(al) + '</button>';
+          }}))
+          .join("");
+        acctPillsEl.innerHTML = pillsHtml;
+      }}
+      const syncAllBtn = document.getElementById("btn-sync-all");
+      if (syncAllBtn) {{
+        syncAllBtn.disabled = !canMutate || !accounts.length || chatState.syncRunning;
+        syncAllBtn.title = !canMutate ? "Local loopback only" : (!accounts.length ? "Connect an account first" : "Sync spaces & messages");
       }}
 
       const job = accountsState.active_job;
@@ -2456,6 +2734,8 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           const res = await runAccountAction({{ action: "remove_label", account: alias, label: lbl }}, "Removing label…");
           if (res) toast("Removed label '" + lbl + "'");
         }}
+      }} else if (act === "sync") {{
+        await triggerChatSync({{ account: alias, all_accounts: false }});
       }} else if (act === "refresh") {{
         await triggerAccountRefresh(alias);
       }} else if (act === "remove") {{
@@ -2467,8 +2747,588 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }}
     }});
 
+    // ------------------------------------------------------------------
+    // Sanctuary Google Chat Explorer (Spaces, Messages, FTS5 Search, Sync & Send)
+    // ------------------------------------------------------------------
+    const chatState = {{
+      accountFilter: "",
+      spaceTypeFilter: "",
+      spaceNameFilter: "",
+      spaces: [],
+      selectedSpace: null,
+      replyThreadId: "",
+      searchActive: false,
+      lastSearchQuery: "",
+      syncRunning: false,
+      syncPollTimer: null,
+      lastSyncNotifiedKey: "",
+    }};
+
+    function canMutateChat() {{
+      return accountsState.is_loopback_client !== false && currentState.is_loopback_client !== false;
+    }}
+
+    function updateComposerState() {{
+      const sp = chatState.selectedSpace;
+      const canSend = !!sp && canMutateChat();
+      const ta = document.getElementById("composer-text");
+      const btnPrev = document.getElementById("btn-preview-send");
+      const btnSend = document.getElementById("btn-send-msg");
+      const targetLbl = document.getElementById("composer-target-label");
+      const threadPill = document.getElementById("composer-thread-pill");
+      const syncSpaceBtn = document.getElementById("btn-sync-space");
+
+      if (ta) ta.disabled = !canSend;
+      if (btnPrev) btnPrev.disabled = !canSend;
+      if (btnSend) btnSend.disabled = !canSend;
+      if (syncSpaceBtn) {{
+        syncSpaceBtn.style.display = sp ? "inline-flex" : "none";
+        syncSpaceBtn.disabled = !canMutateChat() || chatState.syncRunning;
+      }}
+      if (targetLbl) {{
+        targetLbl.textContent = sp
+          ? ("Composing to " + (sp.display_name || sp.space_id) + " (" + sp.account + ")")
+          : "Select a space to compose a message";
+      }}
+      if (threadPill) {{
+        if (sp && chatState.replyThreadId) {{
+          threadPill.style.display = "inline-flex";
+          threadPill.innerHTML =
+            '<span class="label-pill">Replying in thread ' + esc(chatState.replyThreadId.slice(-12)) +
+            ' <button type="button" id="btn-clear-reply-thread" title="Clear thread reply">×</button></span>';
+        }} else {{
+          threadPill.style.display = "none";
+          threadPill.innerHTML = "";
+        }}
+      }}
+    }}
+
+    function renderSyncJobState(job) {{
+      const loader = document.getElementById("sync-mokugyo-loader");
+      const loaderText = document.getElementById("sync-mokugyo-text");
+      const reauthEl = document.getElementById("sync-reauth-banner");
+      const syncAllBtn = document.getElementById("btn-sync-all");
+
+      chatState.syncRunning = !!(job && job.status === "running");
+      if (syncAllBtn) {{
+        const hasAccts = (accountsState.accounts || []).length > 0;
+        syncAllBtn.disabled = !canMutateChat() || !hasAccts || chatState.syncRunning;
+      }}
+      updateComposerState();
+
+      if (chatState.syncRunning) {{
+        if (loaderText) loaderText.textContent = job.message || "Syncing Google Chat spaces & messages…";
+        if (loader) loader.classList.add("active");
+        scheduleSyncPoll();
+      }} else {{
+        if (loader) loader.classList.remove("active");
+        stopSyncPoll();
+        if (job && job.job_id && (job.status === "completed" || job.status === "failed")) {{
+          const key = job.job_id + ":" + job.status;
+          if (key !== chatState.lastSyncNotifiedKey) {{
+            chatState.lastSyncNotifiedKey = key;
+            toast(job.message || (job.status === "completed" ? "Sync complete" : "Sync failed"));
+            refreshStatus();
+            loadSpaces({{ quiet: true }});
+            if (chatState.selectedSpace && !chatState.searchActive) {{
+              loadSpaceMessages(chatState.selectedSpace);
+            }}
+          }}
+        }}
+      }}
+
+      if (reauthEl) {{
+        const reauth = (job && Array.isArray(job.reauth_accounts)) ? job.reauth_accounts : [];
+        if (reauth.length) {{
+          reauthEl.classList.add("active");
+          reauthEl.innerHTML =
+            '<div><strong>Session reconnect needed:</strong> Google rotated cookies for ' +
+            esc(reauth.join(", ")) +
+            '. Reconnect in ~5 seconds inside your live browser profile:</div>' +
+            '<div class="reauth-links">' +
+            reauth.map((al) =>
+              '<a class="reauth-link-btn" href="/setup?reason=reauth&amp;account=' + encodeURIComponent(al) + '">Reconnect ' + esc(al) + '</a>'
+            ).join("") +
+            '</div>';
+        }} else {{
+          reauthEl.classList.remove("active");
+          reauthEl.innerHTML = "";
+        }}
+      }}
+    }}
+
+    function scheduleSyncPoll() {{
+      if (chatState.syncPollTimer) return;
+      chatState.syncPollTimer = setInterval(pollSyncStatus, 1500);
+    }}
+
+    function stopSyncPoll() {{
+      if (chatState.syncPollTimer) {{
+        clearInterval(chatState.syncPollTimer);
+        chatState.syncPollTimer = null;
+      }}
+    }}
+
+    async function pollSyncStatus() {{
+      try {{
+        const res = await fetch("/api/v1/sync/status", {{ headers: authHeaders() }});
+        if (!res.ok) return;
+        const data = await res.json();
+        renderSyncJobState(data.sync_job || null);
+      }} catch (_err) {{
+        // Ignore transient poll error
+      }}
+    }}
+
+    async function triggerChatSync(opts) {{
+      if (!canMutateChat()) {{
+        toast("Sync can only be started from local loopback.");
+        return;
+      }}
+      const payload = {{
+        account: (opts && opts.account) || "",
+        space: (opts && opts.space) || "",
+        all_accounts: !!(opts && opts.all_accounts),
+        max_messages: 100,
+      }};
+      try {{
+        const res = await fetch("/api/v1/sync", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          toast(data.error || ("Sync failed (" + res.status + ")"));
+          return;
+        }}
+        renderSyncJobState(data.job || null);
+      }} catch (err) {{
+        toast("Sync request failed: " + err.message);
+      }}
+    }}
+
+    function renderSpacesList() {{
+      const listEl = document.getElementById("spaces-list");
+      if (!listEl) return;
+      const spaces = chatState.spaces || [];
+      if (!spaces.length) {{
+        listEl.innerHTML =
+          '<div class="chat-empty">' +
+          '<div>No vaulted spaces match the current filter.</div>' +
+          '<div style="margin-top:6px;">Click <strong>Sync All Accounts</strong> above to pull your Google Chat conversations locally.</div>' +
+          '</div>';
+        return;
+      }}
+      const selKey = chatState.selectedSpace
+        ? (chatState.selectedSpace.account + "::" + chatState.selectedSpace.space_id)
+        : "";
+      listEl.innerHTML = spaces.map((sp) => {{
+        const key = (sp.account || "") + "::" + (sp.space_id || "");
+        const activeCls = key === selKey ? " active" : "";
+        const typeLabel = (sp.space_type || "").toUpperCase() === "DIRECT_MESSAGE" ? "DM" : "SPACE";
+        const ts = sp.last_message_at ? String(sp.last_message_at).replace("T", " ").slice(0, 16) : "";
+        return (
+          '<button type="button" class="space-item' + activeCls + '" data-space-id="' + esc(sp.space_id) + '" data-space-acct="' + esc(sp.account) + '">' +
+            '<span class="space-item-top">' +
+              '<span class="space-item-name">' + esc(sp.display_name || sp.space_id) + '</span>' +
+              (sp.unread ? '<span class="space-unread-dot" title="Unread"></span>' : '') +
+            '</span>' +
+            '<span class="space-item-meta">' +
+              '<span class="badge">' + esc(typeLabel) + '</span>' +
+              '<span>' + esc(sp.account) + '</span>' +
+              '<span>' + esc(String(sp.message_count ?? 0)) + ' msgs</span>' +
+              (ts ? '<span>' + esc(ts) + '</span>' : '') +
+            '</span>' +
+          '</button>'
+        );
+      }}).join("");
+    }}
+
+    async function loadSpaces(opts) {{
+      const params = new URLSearchParams();
+      if (chatState.accountFilter) params.set("account", chatState.accountFilter);
+      if (chatState.spaceTypeFilter) params.set("space_type", chatState.spaceTypeFilter);
+      if (chatState.spaceNameFilter) params.set("search", chatState.spaceNameFilter);
+      params.set("limit", "200");
+      try {{
+        const res = await fetch("/api/v1/spaces?" + params.toString(), {{ headers: authHeaders() }});
+        if (res.status === 401) {{
+          document.getElementById("lan-auth-banner").style.display = "block";
+          return;
+        }}
+        if (!res.ok) return;
+        const data = await res.json();
+        chatState.spaces = Array.isArray(data.spaces) ? data.spaces : [];
+        const vs = data.vault_stats || {{}};
+        const badge = document.getElementById("chat-vault-badge");
+        if (badge) {{
+          badge.textContent = String(vs.spaces ?? chatState.spaces.length) + " spaces · " + String(vs.messages ?? 0) + " msgs";
+        }}
+        if (vs.messages !== undefined) {{
+          const mv = document.getElementById("m-vault");
+          if (mv) mv.textContent = String(vs.messages) + " msgs";
+        }}
+        if (data.sync_job) renderSyncJobState(data.sync_job);
+        renderSpacesList();
+        if (!chatState.selectedSpace && chatState.spaces.length && !(opts && opts.noAutoSelect)) {{
+          selectSpace(chatState.spaces[0]);
+        }}
+      }} catch (err) {{
+        if (!(opts && opts.quiet)) toast("Failed to load spaces: " + err.message);
+      }}
+    }}
+
+    function renderMessageCardHtml(m) {{
+      const outgoingCls = m.is_outgoing ? " outgoing" : "";
+      const sender = m.sender_name || m.sender_email || (m.is_outgoing ? "You" : "Unknown");
+      const ts = m.timestamp ? String(m.timestamp).replace("T", " ").slice(0, 19) : (m.create_time || "");
+      const tags = [];
+      if (Array.isArray(m.edit_history) && m.edit_history.length) {{
+        tags.push('<span class="msg-tag">Edited (' + m.edit_history.length + ')</span>');
+      }}
+      if (m.deleted_remotely_at) {{
+        tags.push('<span class="msg-tag deleted">Deleted remotely · preserved in vault</span>');
+      }}
+      if (Array.isArray(m.attachments) && m.attachments.length) {{
+        m.attachments.forEach((att) => {{
+          const nm = att.content_name || att.name || "Attachment";
+          tags.push('<span class="msg-tag">📎 ' + esc(nm) + '</span>');
+        }});
+      }}
+      if (Array.isArray(m.reactions) && m.reactions.length) {{
+        m.reactions.forEach((rx) => {{
+          const emo = rx.emoji || rx.unicode || "👍";
+          const cnt = rx.count || 1;
+          tags.push('<span class="msg-tag">' + esc(emo) + ' ' + esc(String(cnt)) + '</span>');
+        }});
+      }}
+      if (m.thread_id) {{
+        tags.push(
+          '<button type="button" class="msg-reply-btn" data-reply-thread="' + esc(m.thread_id) + '">Reply in thread</button>'
+        );
+      }}
+      return (
+        '<article class="msg-card' + outgoingCls + '">' +
+          '<div class="msg-meta">' +
+            '<span class="msg-sender">' + esc(sender) + '</span>' +
+            '<span>' + esc(ts) + '</span>' +
+          '</div>' +
+          '<div class="msg-body">' + esc(m.text || "(no text)") + '</div>' +
+          (tags.length ? '<div class="msg-tags">' + tags.join("") + '</div>' : '') +
+        '</article>'
+      );
+    }}
+
+    async function loadSpaceMessages(sp) {{
+      if (!sp) return;
+      const feed = document.getElementById("messages-feed");
+      const titleEl = document.getElementById("active-space-title");
+      const subEl = document.getElementById("active-space-sub");
+      if (titleEl) titleEl.textContent = sp.display_name || sp.space_id;
+      if (subEl) subEl.textContent = sp.account + " · " + (sp.space_type || "SPACE") + " · Loading messages…";
+      try {{
+        const params = new URLSearchParams({{
+          space: sp.space_id,
+          account: sp.account || "",
+          limit: "150",
+          ascending: "1",
+        }});
+        const res = await fetch("/api/v1/messages?" + params.toString(), {{ headers: authHeaders() }});
+        const data = await res.json();
+        if (!res.ok) {{
+          if (feed) feed.innerHTML = '<div class="chat-empty">' + esc(data.error || ("Error " + res.status)) + '</div>';
+          return;
+        }}
+        const msgs = Array.isArray(data.messages) ? data.messages : [];
+        const priv = data.privacy || {{}};
+        const subParts = [sp.account, sp.space_type || "SPACE", msgs.length + " messages"];
+        if (priv.redactionsApplied) subParts.push(priv.redactionsApplied + " redactions applied");
+        if (priv.ignoredMessagesOmitted) subParts.push(priv.ignoredMessagesOmitted + " ignored omitted");
+        if (subEl) subEl.textContent = subParts.join(" · ");
+
+        if (!msgs.length) {{
+          if (feed) {{
+            feed.innerHTML =
+              '<div class="chat-empty">No vaulted messages in this space yet. Click <strong>Sync Space</strong> above to pull recent history.</div>';
+          }}
+          return;
+        }}
+        if (feed) {{
+          feed.innerHTML = msgs.map(renderMessageCardHtml).join("");
+          feed.scrollTop = feed.scrollHeight;
+        }}
+      }} catch (err) {{
+        if (feed) feed.innerHTML = '<div class="chat-empty">Failed to load messages: ' + esc(err.message) + '</div>';
+      }}
+    }}
+
+    function selectSpace(sp) {{
+      chatState.selectedSpace = sp;
+      chatState.replyThreadId = "";
+      chatState.searchActive = false;
+      const clearBtn = document.getElementById("btn-clear-search");
+      if (clearBtn) clearBtn.style.display = "none";
+      const prevBox = document.getElementById("composer-preview-box");
+      if (prevBox) {{ prevBox.className = "composer-preview"; prevBox.textContent = ""; }}
+      renderSpacesList();
+      updateComposerState();
+      loadSpaceMessages(sp);
+    }}
+
+    async function runVaultSearch(query, useRegex) {{
+      const q = (query || "").trim();
+      if (!q) {{
+        clearVaultSearch();
+        return;
+      }}
+      chatState.searchActive = true;
+      chatState.lastSearchQuery = q;
+      const clearBtn = document.getElementById("btn-clear-search");
+      if (clearBtn) clearBtn.style.display = "inline-flex";
+      const titleEl = document.getElementById("active-space-title");
+      const subEl = document.getElementById("active-space-sub");
+      const feed = document.getElementById("messages-feed");
+      if (titleEl) titleEl.textContent = 'Search Results: "' + q + '"';
+      if (subEl) subEl.textContent = "Searching local SHA-256 FTS5 vault" + (useRegex ? " (regex)" : "") + "…";
+      try {{
+        const params = new URLSearchParams({{ q: q, limit: "80" }});
+        if (chatState.accountFilter) params.set("account", chatState.accountFilter);
+        if (useRegex) params.set("regex", "1");
+        const res = await fetch("/api/v1/search?" + params.toString(), {{ headers: authHeaders() }});
+        const data = await res.json();
+        if (!res.ok) {{
+          if (feed) feed.innerHTML = '<div class="chat-empty">' + esc(data.error || ("Search error " + res.status)) + '</div>';
+          return;
+        }}
+        const results = Array.isArray(data.results) ? data.results : [];
+        if (subEl) {{
+          subEl.textContent = results.length + " matching message(s)" + (chatState.accountFilter ? (" in " + chatState.accountFilter) : " across all accounts");
+        }}
+        if (!results.length) {{
+          if (feed) feed.innerHTML = '<div class="chat-empty">No vaulted messages matched "' + esc(q) + '".</div>';
+          return;
+        }}
+        if (feed) {{
+          feed.innerHTML = results.map((m) => {{
+            const sender = m.sender_name || m.sender_email || "Unknown";
+            const ts = m.timestamp ? String(m.timestamp).replace("T", " ").slice(0, 19) : "";
+            return (
+              '<article class="search-result-card">' +
+                '<div class="msg-meta">' +
+                  '<span><strong style="color:var(--gold-bright);">' + esc(m.space_name || m.space_id) + '</strong> · ' + esc(m.account) + ' · <span class="msg-sender">' + esc(sender) + '</span></span>' +
+                  '<span>' + esc(ts) + '</span>' +
+                '</div>' +
+                '<div class="msg-body">' + esc(m.text || "") + '</div>' +
+                '<div><button type="button" class="btn-sm" data-jump-space="' + esc(m.space_id) + '" data-jump-account="' + esc(m.account) + '">Open Space →</button></div>' +
+              '</article>'
+            );
+          }}).join("");
+        }}
+      }} catch (err) {{
+        if (feed) feed.innerHTML = '<div class="chat-empty">Search failed: ' + esc(err.message) + '</div>';
+      }}
+    }}
+
+    function clearVaultSearch() {{
+      chatState.searchActive = false;
+      chatState.lastSearchQuery = "";
+      const inp = document.getElementById("chat-search-input");
+      if (inp) inp.value = "";
+      const clearBtn = document.getElementById("btn-clear-search");
+      if (clearBtn) clearBtn.style.display = "none";
+      if (chatState.selectedSpace) {{
+        loadSpaceMessages(chatState.selectedSpace);
+      }} else {{
+        const titleEl = document.getElementById("active-space-title");
+        const subEl = document.getElementById("active-space-sub");
+        if (titleEl) titleEl.textContent = "Select a Space or DM";
+        if (subEl) subEl.textContent = "Choose a conversation on the left or sync accounts above.";
+      }}
+    }}
+
+    async function sendOrPreviewMessage(dryRun) {{
+      const sp = chatState.selectedSpace;
+      const ta = document.getElementById("composer-text");
+      const prevBox = document.getElementById("composer-preview-box");
+      if (!sp || !ta) return;
+      const text = ta.value.trim();
+      if (!text) {{
+        toast("Enter a message first.");
+        ta.focus();
+        return;
+      }}
+      if (!dryRun) {{
+        const ok = window.confirm(
+          "Send this message to '" + (sp.display_name || sp.space_id) + "' (" + sp.account + ")?\\n\\n" + text
+        );
+        if (!ok) return;
+      }}
+      const btnPrev = document.getElementById("btn-preview-send");
+      const btnSend = document.getElementById("btn-send-msg");
+      if (btnPrev) btnPrev.disabled = true;
+      if (btnSend) btnSend.disabled = true;
+      try {{
+        const res = await fetch("/api/v1/messages/send", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{
+            space: sp.space_id,
+            account: sp.account,
+            text: text,
+            thread_name: chatState.replyThreadId || "",
+            dry_run: !!dryRun,
+          }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          if (prevBox) {{
+            prevBox.className = "composer-preview active err";
+            prevBox.textContent = data.error || ("Send error " + res.status);
+          }}
+          toast(data.error || ("Send failed (" + res.status + ")"));
+          return;
+        }}
+        if (dryRun) {{
+          if (prevBox) {{
+            prevBox.className = "composer-preview active";
+            prevBox.textContent =
+              "DRY-RUN PREVIEW (not sent yet)\\n" +
+              "Account: " + (data.account || sp.account) + " (" + (data.mode || "web") + ")\\n" +
+              "Space:   " + (data.space_id || sp.space_id) + "\\n" +
+              (data.thread_name ? ("Thread:  " + data.thread_name + "\\n") : "") +
+              "Text:    " + ((data.payload && data.payload.text) || data.text || text);
+          }}
+        }} else {{
+          ta.value = "";
+          chatState.replyThreadId = "";
+          if (prevBox) {{
+            prevBox.className = "composer-preview active";
+            prevBox.textContent = "Sent to " + (sp.display_name || sp.space_id) + " (" + (data.mode || "web") + ") and archived in local vault.";
+          }}
+          toast("Message sent to " + (sp.display_name || sp.space_id));
+          await loadSpaceMessages(sp);
+          await loadSpaces({{ quiet: true, noAutoSelect: true }});
+        }}
+      }} catch (err) {{
+        if (prevBox) {{
+          prevBox.className = "composer-preview active err";
+          prevBox.textContent = "Request failed: " + err.message;
+        }}
+        toast("Send failed: " + err.message);
+      }} finally {{
+        updateComposerState();
+      }}
+    }}
+
+    document.getElementById("btn-sync-all").addEventListener("click", () => {{
+      triggerChatSync({{ account: chatState.accountFilter || "", all_accounts: !chatState.accountFilter }});
+    }});
+    document.getElementById("btn-reload-spaces").addEventListener("click", () => loadSpaces({{ quiet: false }}));
+    document.getElementById("btn-sync-space").addEventListener("click", () => {{
+      if (chatState.selectedSpace) {{
+        triggerChatSync({{
+          account: chatState.selectedSpace.account,
+          space: chatState.selectedSpace.space_id,
+          all_accounts: false,
+        }});
+      }}
+    }});
+
+    document.getElementById("chat-acct-pills").addEventListener("click", (ev) => {{
+      const pill = ev.target.closest("button[data-filter-acct]");
+      if (!pill) return;
+      chatState.accountFilter = pill.getAttribute("data-filter-acct") || "";
+      document.querySelectorAll("#chat-acct-pills .acct-filter-pill").forEach((el) => {{
+        el.classList.toggle("active", (el.getAttribute("data-filter-acct") || "") === chatState.accountFilter);
+      }});
+      loadSpaces({{ quiet: true, noAutoSelect: true }});
+      if (chatState.searchActive && chatState.lastSearchQuery) {{
+        runVaultSearch(chatState.lastSearchQuery, document.getElementById("chat-search-regex").checked);
+      }}
+    }});
+
+    document.getElementById("space-type-tabs").addEventListener("click", (ev) => {{
+      const tab = ev.target.closest("button[data-space-type]");
+      if (!tab) return;
+      chatState.spaceTypeFilter = tab.getAttribute("data-space-type") || "";
+      document.querySelectorAll("#space-type-tabs .type-tab").forEach((el) => {{
+        el.classList.toggle("active", (el.getAttribute("data-space-type") || "") === chatState.spaceTypeFilter);
+      }});
+      loadSpaces({{ quiet: true, noAutoSelect: true }});
+    }});
+
+    let spaceFilterTimer = null;
+    document.getElementById("space-filter-input").addEventListener("input", (ev) => {{
+      chatState.spaceNameFilter = (ev.target.value || "").trim();
+      clearTimeout(spaceFilterTimer);
+      spaceFilterTimer = setTimeout(() => loadSpaces({{ quiet: true, noAutoSelect: true }}), 180);
+    }});
+
+    document.getElementById("spaces-list").addEventListener("click", (ev) => {{
+      const btn = ev.target.closest("button[data-space-id]");
+      if (!btn) return;
+      const sid = btn.getAttribute("data-space-id");
+      const acct = btn.getAttribute("data-space-acct");
+      const sp = chatState.spaces.find((s) => s.space_id === sid && s.account === acct);
+      if (sp) selectSpace(sp);
+    }});
+
+    document.getElementById("messages-feed").addEventListener("click", (ev) => {{
+      const jumpBtn = ev.target.closest("button[data-jump-space]");
+      if (jumpBtn) {{
+        const sid = jumpBtn.getAttribute("data-jump-space");
+        const acct = jumpBtn.getAttribute("data-jump-account");
+        const found = chatState.spaces.find((s) => s.space_id === sid && s.account === acct) || {{
+          space_id: sid,
+          account: acct,
+          display_name: sid,
+          space_type: "SPACE",
+        }};
+        selectSpace(found);
+        return;
+      }}
+      const replyBtn = ev.target.closest("button[data-reply-thread]");
+      if (replyBtn) {{
+        chatState.replyThreadId = replyBtn.getAttribute("data-reply-thread") || "";
+        updateComposerState();
+        const ta = document.getElementById("composer-text");
+        if (ta) ta.focus();
+      }}
+    }});
+
+    document.getElementById("composer-thread-pill").addEventListener("click", (ev) => {{
+      if (ev.target && ev.target.id === "btn-clear-reply-thread") {{
+        chatState.replyThreadId = "";
+        updateComposerState();
+      }}
+    }});
+
+    document.getElementById("chat-search-form").addEventListener("submit", (ev) => {{
+      ev.preventDefault();
+      const q = document.getElementById("chat-search-input").value;
+      const useRegex = document.getElementById("chat-search-regex").checked;
+      runVaultSearch(q, useRegex);
+    }});
+    document.getElementById("btn-clear-search").addEventListener("click", clearVaultSearch);
+
+    document.getElementById("btn-preview-send").addEventListener("click", () => sendOrPreviewMessage(true));
+    document.getElementById("chat-composer-form").addEventListener("submit", (ev) => {{
+      ev.preventDefault();
+      sendOrPreviewMessage(false);
+    }});
+    document.getElementById("composer-text").addEventListener("keydown", (ev) => {{
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {{
+        ev.preventDefault();
+        sendOrPreviewMessage(true);
+      }}
+    }});
+
     render(currentState);
     loadAccounts({{ quiet: true }});
+    loadSpaces({{ quiet: true }});
+    pollSyncStatus();
   </script>
   {app_install_widget}
 </body>
@@ -2483,14 +3343,21 @@ class HostingManager:
         self,
         *,
         state_dir: Path | str | None = None,
+        vault_dir: Path | str | None = None,
         status_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._explicit_state_dir = Path(state_dir).expanduser() if state_dir is not None else None
-        self._status_provider = status_provider or (lambda: _default_service_metadata(state_dir=self.state_dir))
+        self._explicit_vault_dir = Path(vault_dir).expanduser() if vault_dir is not None else None
+        self._status_provider = status_provider or (
+            lambda: _default_service_metadata(state_dir=self.state_dir, vault_dir=self._explicit_vault_dir)
+        )
         self._lock = threading.RLock()
         self._connect_jobs_lock = threading.Lock()
         self._connect_jobs: dict[str, dict[str, Any]] = {}
         self._latest_connect_job_id: str | None = None
+        self._sync_jobs_lock = threading.Lock()
+        self._sync_jobs: dict[str, dict[str, Any]] = {}
+        self._latest_sync_job_id: str | None = None
         self._server: _SanctuaryHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_host: str | None = None
@@ -2990,6 +3857,266 @@ class HostingManager:
             "Unsupported action. Use 'set_default', 'add_label', 'remove_label', or 'remove'."
         )
 
+    # ------------------------------------------------------------------
+    # Vaulted Spaces, Messages, FTS5 Search, Background Sync & Sending
+    # ------------------------------------------------------------------
+
+    def get_chat_components(self) -> tuple[AccountStore, Any, Any, Any]:
+        """Return `(store, policy, vault, client)` scoped to this manager's state/vault dirs."""
+        from .client import GoogleChatClient
+        from .policy import PrivacyPolicy
+        from .vault import ChatVault
+
+        sdir = self.state_dir
+        pol = PrivacyPolicy(path=sdir / "privacy_policy.json")
+        store = AccountStore(state_dir=sdir)
+        vlt = ChatVault(vault_dir=self._explicit_vault_dir, policy=pol)
+        cli_obj = GoogleChatClient(store=store, policy=pol, vault=vlt)
+        return store, pol, vlt, cli_obj
+
+    def get_active_sync_job(self) -> dict[str, Any] | None:
+        with self._sync_jobs_lock:
+            for job in reversed(list(self._sync_jobs.values())):
+                if job.get("status") == "running":
+                    return dict(job)
+            if self._latest_sync_job_id and self._latest_sync_job_id in self._sync_jobs:
+                return dict(self._sync_jobs[self._latest_sync_job_id])
+            return None
+
+    def list_spaces_safe(
+        self,
+        *,
+        account: str | None = None,
+        search: str | None = None,
+        space_type: str | None = None,
+        limit: int = 150,
+        is_loopback_client: bool = True,
+    ) -> dict[str, Any]:
+        _, _, vlt, _ = self.get_chat_components()
+        spaces = vlt.list_spaces(
+            account=(account or "").strip() or None,
+            search=(search or "").strip() or None,
+            space_type=(space_type or "").strip() or None,
+            limit=max(1, min(500, int(limit or 150))),
+        )
+        return {
+            "count": len(spaces),
+            "spaces": spaces,
+            "vault_stats": vlt.stats(),
+            "sync_job": self.get_active_sync_job(),
+            "is_loopback_client": bool(is_loopback_client),
+        }
+
+    def get_messages_safe(
+        self,
+        *,
+        space: str,
+        account: str | None = None,
+        thread_id: str | None = None,
+        sender: str | None = None,
+        search: str | None = None,
+        limit: int = 100,
+        ascending: bool = True,
+    ) -> dict[str, Any]:
+        clean_space = (space or "").strip()
+        if not clean_space:
+            raise ValueError("`space` query parameter is required.")
+        _, _, vlt, _ = self.get_chat_components()
+        return vlt.get_messages(
+            clean_space,
+            account=(account or "").strip() or None,
+            thread_id=(thread_id or "").strip() or None,
+            sender=(sender or "").strip() or None,
+            search=(search or "").strip() or None,
+            ascending=bool(ascending),
+            limit=max(1, min(500, int(limit or 100))),
+        )
+
+    def search_messages_safe(
+        self,
+        *,
+        query: str = "",
+        account: str | None = None,
+        space: str | None = None,
+        sender: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        regex: bool = False,
+        has_media: bool = False,
+        context_messages: int = 0,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        _, _, vlt, _ = self.get_chat_components()
+        results = vlt.search_messages(
+            query=query,
+            account=(account or "").strip() or None,
+            space=(space or "").strip() or None,
+            sender=(sender or "").strip() or None,
+            since=(since or "").strip() or None,
+            until=(until or "").strip() or None,
+            regex=bool(regex),
+            has_media=bool(has_media),
+            context_messages=max(0, min(5, int(context_messages or 0))),
+            limit=max(1, min(200, int(limit or 60))),
+        )
+        return {
+            "query": query,
+            "count": len(results),
+            "results": results,
+        }
+
+    def send_message_safe(
+        self,
+        *,
+        space: str,
+        text: str,
+        account: str | None = None,
+        thread_name: str | None = None,
+        thread_key: str | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        clean_space = (space or "").strip()
+        clean_text = (text or "").strip()
+        if not clean_space:
+            raise ValueError("`space` is required.")
+        if not clean_text:
+            raise ValueError("`text` cannot be empty.")
+        _, _, _, cli_obj = self.get_chat_components()
+        return cli_obj.send_message(
+            clean_space,
+            clean_text,
+            account=(account or "").strip() or None,
+            thread_name=(thread_name or "").strip() or None,
+            thread_key=(thread_key or "").strip() or None,
+            dry_run=bool(dry_run),
+        )
+
+    def start_sync_job(
+        self,
+        *,
+        account: str | None = None,
+        space: str | None = None,
+        all_accounts: bool = False,
+        max_messages: int = 100,
+    ) -> dict[str, Any]:
+        """Launch a background daemon thread to sync Google Chat spaces & messages into the local vault."""
+        clean_acct = (account or "").strip() or None
+        clean_space = (space or "").strip() or None
+        use_all = bool(all_accounts or (not clean_acct and not clean_space))
+        max_msgs = max(10, min(500, int(max_messages or 100)))
+
+        store = self.get_account_store()
+        if not store.list_accounts():
+            raise LookupError("No Google Chat accounts are connected yet. Connect an account first.")
+
+        with self._sync_jobs_lock:
+            for existing in self._sync_jobs.values():
+                if existing.get("status") == "running":
+                    raise RuntimeError("A Google Chat sync is already running. Wait for it to finish.")
+            job_id = f"sync_{secrets.token_hex(6)}"
+            scope_label = (
+                f"space {clean_space}"
+                if clean_space
+                else (f"account '{clean_acct}'" if clean_acct else "all connected accounts")
+            )
+            job: dict[str, Any] = {
+                "job_id": job_id,
+                "status": "running",
+                "account": clean_acct,
+                "space": clean_space,
+                "all_accounts": use_all,
+                "message": f"Syncing {scope_label}…",
+                "started_at": _now_iso(),
+                "finished_at": None,
+                "synced_spaces": 0,
+                "added_messages": 0,
+                "errors": [],
+                "reauth_accounts": [],
+                "vault_stats": None,
+                "error": None,
+            }
+            self._sync_jobs[job_id] = job
+            self._latest_sync_job_id = job_id
+
+        def _update_progress(msg: str) -> None:
+            with self._sync_jobs_lock:
+                cur = self._sync_jobs.get(job_id)
+                if cur and cur.get("status") == "running":
+                    cur["message"] = msg
+
+        def _worker() -> None:
+            _, _, vlt, cli_obj = self.get_chat_components()
+            try:
+                if clean_space:
+                    res = cli_obj.sync_space(
+                        clean_space,
+                        account=clean_acct,
+                        max_messages=max_msgs,
+                        download_media=True,
+                    )
+                    synced_spaces = 1
+                    added_msgs = int(res.get("added", 0))
+                    errs: list[dict[str, Any]] = []
+                    reauth_accts: list[str] = []
+                    vstats = vlt.stats()
+                else:
+                    res = cli_obj.sync_all_spaces(
+                        account=clean_acct,
+                        all_accounts=use_all,
+                        max_messages_per_space=max_msgs,
+                        download_media=True,
+                        progress_cb=_update_progress,
+                    )
+                    results_list = list(res.get("results") or [])
+                    errs = [r for r in results_list if isinstance(r, dict) and r.get("error")]
+                    synced_spaces = len([r for r in results_list if isinstance(r, dict) and not r.get("error")])
+                    added_msgs = sum(int(r.get("added", 0) or 0) for r in results_list if isinstance(r, dict))
+                    reauth_accts = sorted(
+                        {
+                            str(r.get("account") or "")
+                            for r in errs
+                            if r.get("account")
+                            and ("expired" in str(r.get("error", "")).lower() or "reauth" in str(r.get("error", "")).lower())
+                        }
+                    )
+                    vstats = res.get("vault_stats") or vlt.stats()
+
+                summary = f"Synced {synced_spaces} space(s) · {added_msgs} new message(s)"
+                if reauth_accts:
+                    summary += f" · {len(reauth_accts)} account(s) need quick live Chrome reconnect ({', '.join(reauth_accts)})"
+                elif errs:
+                    summary += f" · {len(errs)} error(s)"
+                with self._sync_jobs_lock:
+                    cur = self._sync_jobs[job_id]
+                    cur["status"] = "completed"
+                    cur["synced_spaces"] = synced_spaces
+                    cur["added_messages"] = added_msgs
+                    cur["errors"] = errs[:20]
+                    cur["reauth_accounts"] = reauth_accts
+                    cur["vault_stats"] = vstats
+                    cur["message"] = summary
+                    cur["finished_at"] = _now_iso()
+            except Exception as exc:
+                err_msg = _sanitize_job_error(exc)
+                with self._sync_jobs_lock:
+                    cur = self._sync_jobs[job_id]
+                    cur["status"] = "failed"
+                    cur["error"] = err_msg
+                    cur["message"] = f"Sync failed: {err_msg}"
+                    cur["finished_at"] = _now_iso()
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"roshi-gchat-sync-{job_id}",
+        ).start()
+
+        return {
+            "status": "started",
+            "job_id": job_id,
+            "job": self.get_active_sync_job(),
+        }
+
     def _schedule_rebind(self, target_port: int) -> None:
         def _worker() -> None:
             time.sleep(0.04)
@@ -3094,6 +4221,101 @@ class HostingManager:
                     if not self._enforce_access(require_auth_if_intranet=True):
                         return
                     self._send_json(manager.list_accounts_safe(is_loopback_client=self._client_is_loopback()))
+                    return
+
+                if path == "/api/v1/sync/status":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    _, _, vlt, _ = manager.get_chat_components()
+                    self._send_json(
+                        {
+                            "sync_job": manager.get_active_sync_job(),
+                            "vault_stats": vlt.stats(),
+                            "is_loopback_client": self._client_is_loopback(),
+                        }
+                    )
+                    return
+
+                if path == "/api/v1/spaces":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        limit_val = int(qs.get("limit", ["150"])[0] or "150")
+                    except ValueError:
+                        limit_val = 150
+                    self._send_json(
+                        manager.list_spaces_safe(
+                            account=qs.get("account", [""])[0] or None,
+                            search=qs.get("search", [""])[0] or None,
+                            space_type=qs.get("space_type", [""])[0] or None,
+                            limit=limit_val,
+                            is_loopback_client=self._client_is_loopback(),
+                        )
+                    )
+                    return
+
+                if path == "/api/v1/messages":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        limit_val = int(qs.get("limit", ["100"])[0] or "100")
+                    except ValueError:
+                        limit_val = 100
+                    asc_raw = (qs.get("ascending", ["1"])[0] or "1").strip().lower()
+                    asc_val = asc_raw not in ("0", "false", "no")
+                    try:
+                        res = manager.get_messages_safe(
+                            space=qs.get("space", [""])[0],
+                            account=qs.get("account", [""])[0] or None,
+                            thread_id=qs.get("thread_id", [""])[0] or None,
+                            sender=qs.get("sender", [""])[0] or None,
+                            search=qs.get("search", [""])[0] or None,
+                            limit=limit_val,
+                            ascending=asc_val,
+                        )
+                        self._send_json(res)
+                    except LookupError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                    except PermissionError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.FORBIDDEN)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
+
+                if path == "/api/v1/search":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        limit_val = int(qs.get("limit", ["60"])[0] or "60")
+                    except ValueError:
+                        limit_val = 60
+                    try:
+                        ctx_val = int(qs.get("context", ["0"])[0] or "0")
+                    except ValueError:
+                        ctx_val = 0
+                    regex_val = (qs.get("regex", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                    media_val = (qs.get("has_media", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                    try:
+                        res = manager.search_messages_safe(
+                            query=qs.get("q", qs.get("query", [""]))[0],
+                            account=qs.get("account", [""])[0] or None,
+                            space=qs.get("space", [""])[0] or None,
+                            sender=qs.get("sender", [""])[0] or None,
+                            since=qs.get("since", [""])[0] or None,
+                            until=qs.get("until", [""])[0] or None,
+                            regex=regex_val,
+                            has_media=media_val,
+                            context_messages=ctx_val,
+                            limit=limit_val,
+                        )
+                        self._send_json(res)
+                    except PermissionError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.FORBIDDEN)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                     return
 
                 if path == "/api/v1/auth/browsers":
@@ -3373,6 +4595,50 @@ class HostingManager:
                             browser=str(body.get("browser") or "") or None,
                         )
                         self._send_json(res)
+                        return
+
+                if path in ("/api/v1/sync", "/api/v1/messages/send"):
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Sync and message send endpoints are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        if path == "/api/v1/sync":
+                            res = manager.start_sync_job(
+                                account=str(body.get("account") or "") or None,
+                                space=str(body.get("space") or "") or None,
+                                all_accounts=bool(body.get("all_accounts", False)),
+                                max_messages=int(body.get("max_messages", 100) or 100),
+                            )
+                            self._send_json(res)
+                            return
+                        if path == "/api/v1/messages/send":
+                            res = manager.send_message_safe(
+                                space=str(body.get("space") or ""),
+                                text=str(body.get("text") or ""),
+                                account=str(body.get("account") or "") or None,
+                                thread_name=str(body.get("thread_name") or "") or None,
+                                thread_key=str(body.get("thread_key") or "") or None,
+                                dry_run=bool(body.get("dry_run", True)),
+                            )
+                            self._send_json(res)
+                            return
+                    except LookupError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                        return
+                    except PermissionError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.FORBIDDEN)
+                        return
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    except RuntimeError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
                         return
 
                 if path in (

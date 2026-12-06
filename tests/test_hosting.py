@@ -1162,3 +1162,216 @@ def test_live_chrome_cdp_attach_and_headless_cookie_hydration(tmp_path: Path) ->
             assert c_lan == 403
         finally:
             mgr.stop()
+
+
+def test_dashboard_chat_explorer_spaces_messages_search_sync_and_send(tmp_path: Path) -> None:
+    """Verify Sanctuary Chat Explorer UI, vaulted spaces/messages/search APIs, sync job, send, and privacy/loopback guards."""
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    store.upsert_account(
+        auth.AccountProfile(alias="personal", mode="web", email="roshi@gmail.com"),
+        make_default=True,
+    )
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    pol.add_redaction_term("SECRET-9876", replacement="[REDACTED-CODE]")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+    chat_vault.upsert_space(
+        "personal",
+        {
+            "space_id": "spaces/DM_ALICE",
+            "display_name": "Alice Zen",
+            "space_type": "DIRECT_MESSAGE",
+            "account_email": "roshi@gmail.com",
+        },
+        account_email="roshi@gmail.com",
+    )
+    chat_vault.upsert_message(
+        "personal",
+        {
+            "space_id": "spaces/DM_ALICE",
+            "space_name": "Alice Zen",
+            "message_id": "msg_1",
+            "thread_id": "spaces/DM_ALICE/threads/t1",
+            "sender_name": "Alice",
+            "text": "Tea ceremony starts at 5pm with code SECRET-9876",
+            "create_time": "2026-12-05T17:00:00Z",
+            "create_time_ms": 1796490000000,
+        },
+        account_email="roshi@gmail.com",
+    )
+
+    mgr = hosting.HostingManager(state_dir=state_dir, vault_dir=vault_dir)
+    try:
+        st = mgr.start(port=0, sync_server_manager=False)
+        port = st["port"]
+
+        # 1. Dashboard HTML includes Sanctuary Chat Explorer and zero raw loopback URLs
+        import re
+        code_html, html_body, _ = _http_call(port, "/")
+        assert code_html == 200
+        assert 'id="chat-explorer-section"' in html_body
+        assert "/api/v1/spaces" in html_body
+        assert "/api/v1/messages" in html_body
+        assert "/api/v1/search" in html_body
+        assert "/api/v1/sync" in html_body
+        assert "/api/v1/messages/send" in html_body
+        assert not re.search(r"https?://(?:127\.0\.0\.1|localhost):\d+", html_body)
+
+        # 2. GET /api/v1/spaces returns vaulted space & stats
+        code_sp, body_sp, _ = _http_call(port, "/api/v1/spaces?account=personal")
+        assert code_sp == 200
+        sp_data = json.loads(body_sp)
+        assert sp_data["count"] == 1
+        assert sp_data["spaces"][0]["space_id"] == "spaces/DM_ALICE"
+        assert sp_data["vault_stats"]["messages"] == 1
+
+        # 3. GET /api/v1/messages returns redacted message body
+        code_m, body_m, _ = _http_call(port, "/api/v1/messages?space=spaces/DM_ALICE&account=personal")
+        assert code_m == 200
+        m_data = json.loads(body_m)
+        assert m_data["count"] == 1
+        assert "[REDACTED-CODE]" in m_data["messages"][0]["text"]
+        assert "SECRET-9876" not in body_m
+
+        # 4. GET /api/v1/search matches clean text and enforces anti-oracle on redacted term
+        code_q, body_q, _ = _http_call(port, "/api/v1/search?q=ceremony")
+        assert code_q == 200
+        q_data = json.loads(body_q)
+        assert q_data["count"] == 1
+        assert "SECRET-9876" not in body_q
+
+        code_red, body_red, _ = _http_call(port, "/api/v1/search?q=SECRET-9876")
+        assert code_red == 200
+        assert json.loads(body_red)["count"] == 0
+
+        # 5. POST /api/v1/messages/send supports dry-run preview & live send (mocked), blocks non-loopback
+        code_prev, body_prev, _ = _http_call(
+            port,
+            "/api/v1/messages/send",
+            method="POST",
+            payload={"space": "spaces/DM_ALICE", "account": "personal", "text": "On my way!", "dry_run": True},
+        )
+        assert code_prev == 200
+        prev_data = json.loads(body_prev)
+        assert prev_data["dry_run"] is True
+        assert prev_data["payload"]["text"] == "On my way!"
+
+        with mock.patch.object(
+            gchat_client.GoogleChatClient,
+            "send_message",
+            return_value={"status": "sent", "mode": "web", "account": "personal", "space_id": "spaces/DM_ALICE", "text": "Hello!"},
+        ) as mock_send:
+            code_send, body_send, _ = _http_call(
+                port,
+                "/api/v1/messages/send",
+                method="POST",
+                payload={"space": "spaces/DM_ALICE", "account": "personal", "text": "Hello!", "dry_run": False},
+            )
+            assert code_send == 200
+            assert json.loads(body_send)["status"] == "sent"
+            mock_send.assert_called_once()
+
+        code_send_lan, _, _ = _http_call(
+            port,
+            "/api/v1/messages/send",
+            method="POST",
+            payload={"space": "spaces/DM_ALICE", "text": "Blocked"},
+            headers={"X-Forwarded-For": "192.168.1.50"},
+        )
+        assert code_send_lan == 403
+
+        # 6. POST /api/v1/sync runs background sync, surfaces reauth_accounts, and blocks non-loopback
+        with mock.patch.object(
+            gchat_client.GoogleChatClient,
+            "sync_all_spaces",
+            return_value={
+                "results": [
+                    {"account": "personal", "space_id": "spaces/DM_ALICE", "added": 2},
+                    {"account": "work", "error": "Web session expired (reauth required)"},
+                ],
+                "vault_stats": {"spaces": 1, "messages": 3},
+            },
+        ):
+            code_sy, body_sy, _ = _http_call(
+                port,
+                "/api/v1/sync",
+                method="POST",
+                payload={"all_accounts": True},
+            )
+            assert code_sy == 200
+            assert json.loads(body_sy)["status"] == "started"
+
+            # Wait briefly for background sync thread to complete
+            done_job = None
+            for _ in range(30):
+                _, body_st, _ = _http_call(port, "/api/v1/sync/status")
+                j = json.loads(body_st).get("sync_job")
+                if j and j.get("status") == "completed":
+                    done_job = j
+                    break
+                time.sleep(0.05)
+            assert done_job is not None
+            assert done_job["synced_spaces"] == 1
+            assert done_job["added_messages"] == 2
+            assert done_job["reauth_accounts"] == ["work"]
+
+        code_sy_lan, _, _ = _http_call(
+            port,
+            "/api/v1/sync",
+            method="POST",
+            payload={"all_accounts": True},
+            headers={"X-Forwarded-For": "192.168.1.50"},
+        )
+        assert code_sy_lan == 403
+    finally:
+        mgr.stop()
+
+
+def test_web_cookie_sanitization_and_hydration_guard(tmp_path: Path) -> None:
+    """Host-only cookies use url (not domain), dot cookies use domain+path, and stale cookies.json never overwrites rotated profile cookies."""
+    sanitized = gchat_client.GoogleChatClient._sanitize_playwright_cookies(
+        [
+            {"name": "SAPISID", "value": "v1", "domain": ".google.com", "path": "/", "secure": True},
+            {"name": "OSID", "value": "v2", "domain": "chat.google.com", "path": "/", "secure": True},
+        ]
+    )
+    assert len(sanitized) == 2
+    assert sanitized[0]["domain"] == ".google.com"
+    assert "url" not in sanitized[0]
+    assert sanitized[1]["url"] == "https://chat.google.com/"
+    assert "domain" not in sanitized[1]
+
+    # Verify hydration guard skips re-injecting older cookies.json once profile already has SAPISID
+    store = auth.AccountStore(state_dir=tmp_path / "state")
+    prof = store.upsert_account(
+        auth.AccountProfile(alias="acct1", mode="web", email="a@gmail.com"),
+        make_default=True,
+    )
+    store.save_cookies(prof, [{"name": "SAPISID", "value": "old", "domain": ".google.com", "path": "/"}])
+    pol = policy.PrivacyPolicy(path=tmp_path / "state" / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=tmp_path / "vault", policy=pol)
+    cli = gchat_client.GoogleChatClient(store=store, policy=pol, vault=chat_vault)
+
+    calls: list[int] = []
+
+    class _Ctx:
+        def __init__(self, has_sapisid: bool) -> None:
+            self._has = has_sapisid
+        def cookies(self, _urls: list[str]) -> list[dict[str, Any]]:
+            return [{"name": "SAPISID", "value": "rotated"}] if self._has else []
+        def add_cookies(self, items: list[dict[str, Any]]) -> None:
+            calls.append(len(items))
+
+    fake_pw = mock.MagicMock()
+    with mock.patch.object(gchat_client, "detect_system_browser_channel", return_value=("chrome", "")):
+        # First open: profile empty -> hydrates cookies and writes marker
+        fake_pw.chromium.launch_persistent_context.return_value = _Ctx(has_sapisid=False)
+        cli._open_web_context(fake_pw, prof, headless=True)
+        assert len(calls) == 1
+
+        # Second open: profile already has rotated SAPISID & cookies.json wasn't updated -> does NOT overwrite!
+        fake_pw.chromium.launch_persistent_context.return_value = _Ctx(has_sapisid=True)
+        cli._open_web_context(fake_pw, prof, headless=True)
+        assert len(calls) == 1
+

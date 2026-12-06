@@ -17,23 +17,31 @@ import mimetypes
 import re
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 import httpx
 
 from .auth import (
     CHAT_WEB_ORIGIN,
+    SAPISID_COOKIE_NAMES,
     AccountProfile,
     AccountStore,
     detect_system_browser_channel,
     get_valid_bearer_token,
     mask_webhook_url,
+    refresh_web_session,
 )
 from .policy import PrivacyPolicy
 from .vault import ChatVault, now_iso, parse_rfc3339_to_ms
 
 CHAT_API_BASE = "https://chat.googleapis.com/v1"
 CHAT_UPLOAD_BASE = "https://chat.googleapis.com/upload/v1"
+
+_T = TypeVar("_T")
+
+
+class WebSessionExpiredError(PermissionError):
+    """Raised when a Google Chat web-mode browser session is signed out or missing SAPISID cookies."""
 
 
 def normalize_space_resource(space_id: str) -> str:
@@ -1033,7 +1041,45 @@ class GoogleChatClient:
             launch_kwargs.pop("channel", None)
             return playwright.chromium.launch_persistent_context(**launch_kwargs)
 
+    def _ensure_web_session_authenticated(self, context: Any, page: Any, profile: AccountProfile) -> None:
+        """Detect expired/signed-out Google Chat web sessions (accounts.google.com redirect or missing SAPISID)."""
+        cur_url = str(getattr(page, "url", "") or "")
+        cookies = context.cookies(["https://chat.google.com", "https://mail.google.com", "https://google.com"])
+        cmap = {c.get("name"): c.get("value") for c in (cookies or []) if isinstance(c, dict) and c.get("name")}
+        if "accounts.google.com" in cur_url or not any(k in cmap for k in SAPISID_COOKIE_NAMES):
+            raise WebSessionExpiredError(
+                f"Google Chat web session for account {profile.alias!r} appears expired or signed out. "
+                f"Reconnect interactively via https://roshi.chat.local/ or "
+                f"`connect_account(alias={profile.alias!r}, mode='web', headless=False)`."
+            )
+
+    def _run_with_web_session_retry(
+        self,
+        profile: AccountProfile,
+        operation: Callable[[AccountProfile], _T],
+    ) -> _T:
+        """Run a web-mode Playwright operation; if cookies expired, retry once via silent headless refresh."""
+        try:
+            return operation(profile)
+        except WebSessionExpiredError:
+            try:
+                refresh_web_session(self.store, profile, timeout_seconds=45)
+            except Exception as exc:
+                raise PermissionError(
+                    f"Google Chat web session for account {profile.alias!r} expired and silent headless refresh "
+                    f"failed ({exc}). Reconnect interactively via https://roshi.chat.local/ or "
+                    f"`connect_account(alias={profile.alias!r}, mode='web', headless=False)`."
+                ) from exc
+            try:
+                refreshed_profile = self.store.get_account(profile.alias)
+            except Exception:
+                refreshed_profile = profile
+            return operation(refreshed_profile)
+
     def _web_list_spaces(self, profile: AccountProfile) -> list[dict[str, Any]]:
+        return self._run_with_web_session_retry(profile, self._web_list_spaces_once)
+
+    def _web_list_spaces_once(self, profile: AccountProfile) -> list[dict[str, Any]]:
         from playwright.sync_api import sync_playwright
 
         url = f"{CHAT_WEB_ORIGIN}/u/{int(profile.authuser)}/"
@@ -1044,6 +1090,7 @@ class GoogleChatClient:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto(url, wait_until="domcontentloaded", timeout=35_000)
                 page.wait_for_timeout(4500)
+                self._ensure_web_session_authenticated(context, page, profile)
                 items = page.evaluate(
                     """() => {
                         const out = [];
@@ -1080,6 +1127,14 @@ class GoogleChatClient:
     def _web_fetch_messages(
         self, profile: AccountProfile, space_id: str, space_name: str, *, limit: int = 50
     ) -> list[dict[str, Any]]:
+        return self._run_with_web_session_retry(
+            profile,
+            lambda prof: self._web_fetch_messages_once(prof, space_id, space_name, limit=limit),
+        )
+
+    def _web_fetch_messages_once(
+        self, profile: AccountProfile, space_id: str, space_name: str, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
         from playwright.sync_api import sync_playwright
 
         slug = space_id.replace("spaces/", "")
@@ -1091,6 +1146,7 @@ class GoogleChatClient:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto(url, wait_until="domcontentloaded", timeout=35_000)
                 page.wait_for_timeout(4500)
+                self._ensure_web_session_authenticated(context, page, profile)
                 raw_items = page.evaluate(
                     """(maxCount) => {
                         const nodes = Array.from(document.querySelectorAll('[data-message-id], [role="listitem"]'));
@@ -1147,6 +1203,12 @@ class GoogleChatClient:
         return messages
 
     def _web_send_message(self, profile: AccountProfile, space_id: str, text: str) -> dict[str, Any]:
+        return self._run_with_web_session_retry(
+            profile,
+            lambda prof: self._web_send_message_once(prof, space_id, text),
+        )
+
+    def _web_send_message_once(self, profile: AccountProfile, space_id: str, text: str) -> dict[str, Any]:
         from playwright.sync_api import sync_playwright
 
         slug = space_id.replace("spaces/", "")
@@ -1156,6 +1218,7 @@ class GoogleChatClient:
             try:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.goto(url, wait_until="domcontentloaded", timeout=35_000)
+                self._ensure_web_session_authenticated(context, page, profile)
                 box = page.locator('div[role="textbox"][contenteditable="true"]').last
                 box.wait_for(state="visible", timeout=20_000)
                 box.click()

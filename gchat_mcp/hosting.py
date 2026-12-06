@@ -19,6 +19,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import secrets
 import signal
 import socket
@@ -34,6 +35,14 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import __version__
+from .auth import (
+    AccountStore,
+    browser_login_web_session,
+    get_valid_bearer_token,
+    oauth_login_loopback,
+    refresh_web_session,
+    slugify_account,
+)
 from .desktop_app import (
     APP_NAME,
     SERVICE_WORKER_JS,
@@ -271,21 +280,21 @@ class HostingConfig:
         )
 
 
-def _default_service_metadata() -> dict[str, Any]:
+def _default_service_metadata(*, state_dir: Path | str | None = None) -> dict[str, Any]:
     """Collect safe service metadata without ever touching secrets, tokens, or message bodies."""
     try:
-        from .auth import AccountStore
         from .policy import PrivacyPolicy
         from .vault import ChatVault
         from .watcher import ChatWatchEngine
 
-        policy = PrivacyPolicy()
-        store = AccountStore()
+        resolved_dir = resolve_state_dir(state_dir)
+        policy = PrivacyPolicy(path=resolved_dir / "privacy_policy.json")
+        store = AccountStore(state_dir=resolved_dir)
         accounts = store.list_accounts()
         webhooks = store.list_webhooks()
         vault = ChatVault(policy=policy)
         vstats = vault.stats()
-        watcher = ChatWatchEngine(client=None, vault=vault, policy=policy)  # type: ignore[arg-type]
+        watcher = ChatWatchEngine(client=None, vault=vault, policy=policy, state_dir=resolved_dir)  # type: ignore[arg-type]
         return {
             "accounts_count": len(accounts),
             "default_account": store.get_default_alias(),
@@ -307,6 +316,18 @@ def _default_service_metadata() -> dict[str, Any]:
             "redaction_enabled": True,
             "watch_rules_count": 0,
         }
+
+
+_SECRET_SCRUB_RE = re.compile(
+    r"(?:ya29\.[A-Za-z0-9._-]+|GOCSPX-[A-Za-z0-9._-]+|rsh_[A-Za-z0-9._-]+|"
+    r"(?:SAPISID|__Secure-[13]PAPISID|SID|HSID|SSID|OSID|key|token|secret)=[^\s&;'\"]+)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_job_error(exc: Exception) -> str:
+    msg = _SECRET_SCRUB_RE.sub("[REDACTED]", str(exc) or exc.__class__.__name__)
+    return msg[:300]
 
 
 class _SanctuaryHTTPServer(ThreadingHTTPServer):
@@ -543,6 +564,86 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       52% {{ opacity: 0.85; transform: scale(0.9); border-color: var(--gold); }}
       100% {{ opacity: 0; transform: scale(1.9); border-color: var(--cyan); }}
     }}
+    /* Multi-Account Manager & Connect Modal */
+    .accounts-card {{ margin-bottom: 20px; }}
+    .accounts-header-actions {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+    .accounts-list {{ display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }}
+    .account-row {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 13px 15px; border-radius: 12px;
+      background: rgba(21, 34, 56, 0.72);
+      border: 1px solid rgba(212, 168, 83, 0.18);
+    }}
+    .account-info {{ display: flex; flex-direction: column; gap: 4px; min-width: 220px; flex: 1; }}
+    .account-title-line {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    .account-alias {{ font-weight: 700; font-size: 0.98rem; color: var(--text); }}
+    .account-email {{ font-size: 0.86rem; color: var(--muted); font-family: var(--mono); }}
+    .account-meta {{ font-size: 0.78rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }}
+    .badge {{
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+      border: 1px solid var(--border); background: rgba(147, 164, 189, 0.12); color: var(--text);
+    }}
+    .badge-web {{ border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.14); color: var(--cyan); }}
+    .badge-oauth {{ border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.14); color: var(--green); }}
+    .badge-sa {{ border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.14); color: var(--amber); }}
+    .badge-default {{ border-color: rgba(212, 168, 83, 0.65); background: rgba(212, 168, 83, 0.20); color: var(--gold-bright); }}
+    .label-pills {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }}
+    .label-pill {{
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px;
+      font-size: 0.74rem; font-weight: 600;
+      background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.28); color: #bae6fd;
+    }}
+    .label-pill button {{
+      padding: 0 3px; border: none; background: transparent; color: var(--muted);
+      font-size: 0.85rem; line-height: 1; border-radius: 4px;
+    }}
+    .label-pill button:hover {{ color: var(--red); transform: none; }}
+    .account-actions {{ display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }}
+    .btn-sm {{ padding: 6px 11px; font-size: 0.8rem; border-radius: 8px; }}
+    .btn-danger {{ border-color: rgba(248, 113, 113, 0.35); color: #fca5a5; }}
+    .btn-danger:hover {{ border-color: var(--red); background: rgba(248, 113, 113, 0.14); }}
+    .accounts-empty {{
+      padding: 20px; border-radius: 12px; text-align: center;
+      border: 1px dashed rgba(212, 168, 83, 0.32); background: rgba(8, 16, 28, 0.45);
+      color: var(--muted); font-size: 0.9rem;
+    }}
+    .modal-backdrop {{
+      display: none; position: fixed; inset: 0; z-index: 60;
+      background: rgba(4, 9, 17, 0.78); backdrop-filter: blur(5px);
+      align-items: center; justify-content: center; padding: 18px;
+    }}
+    .modal-backdrop.open {{ display: flex; }}
+    .modal-card {{
+      width: 100%; max-width: 520px;
+      background: linear-gradient(155deg, #0f1929, #132238);
+      border: 1px solid rgba(212, 168, 83, 0.42);
+      border-radius: 18px; padding: 22px 24px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+    }}
+    .modal-head {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }}
+    .modal-head h3 {{ margin: 0; font-size: 1.15rem; color: var(--gold-bright); }}
+    .modal-callout {{
+      padding: 12px 14px; border-radius: 12px; margin-bottom: 14px;
+      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.28);
+      font-size: 0.84rem; color: #d7ecff; line-height: 1.45;
+    }}
+    .modal-callout strong {{ color: var(--gold-bright); }}
+    .form-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
+    .form-field {{ display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }}
+    .form-field label {{ font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }}
+    .form-field input[type="text"], .form-field input[type="number"] {{
+      background: #08101c; color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 11px; font-size: 0.9rem; font-family: var(--sans);
+    }}
+    .form-field input:focus {{ outline: none; border-color: var(--cyan); }}
+    .form-check {{ display: flex; align-items: center; gap: 8px; font-size: 0.88rem; color: var(--text); margin: 4px 0 12px; }}
+    .modal-status-msg {{ font-size: 0.84rem; color: var(--muted); margin-top: 8px; }}
+    .modal-status-msg.err {{ color: var(--red); }}
+    .modal-status-msg.ok {{ color: var(--green); }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
   </style>
 </head>
@@ -599,6 +700,27 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </div>
     </section>
 
+    <section class="card accounts-card" id="accounts-section">
+      <h2>
+        <span>Connected Google Chat Accounts</span>
+        <span class="accounts-header-actions">
+          <button id="btn-refresh-accounts" class="btn-sm" type="button">Reload</button>
+          <button id="btn-open-connect-modal" class="primary btn-sm" type="button">+ Add Account</button>
+        </span>
+      </h2>
+      <div id="account-job-banner" class="mokugyo-overlay" role="status" aria-live="polite" style="margin-bottom:12px;">
+        <div class="mokugyo-stage">
+          <span class="mokugyo-ripple"></span>
+          <img class="mokugyo-body" src="/assets/mokugyo.png" alt="Zen mokugyo" />
+          <img class="mokugyo-mallet" src="/assets/mokugyo-mallet.png" alt="Mallet" />
+        </div>
+        <div id="account-job-text">Connecting Google Chat account…</div>
+      </div>
+      <div id="accounts-list" class="accounts-list">
+        <div class="accounts-empty">Loading connected Google Chat accounts…</div>
+      </div>
+    </section>
+
     <section class="two-col">
       <div class="card">
         <h2>Exposure &amp; Intranet Control</h2>
@@ -649,11 +771,277 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       Roshi Sanctuary Hosting · Strictly Local-Only by Default · Controlled via <a href="{sm_url}">Roshi Server Manager</a>
     </footer>
   </div>
+  <div id="connect-account-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="connect-modal-title">Connect Google Chat Account</h3>
+        <button id="btn-close-connect-modal" class="btn-sm" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="modal-callout">
+        <strong>Zero-GCP Web Session (Recommended)</strong> — Works for both <strong>personal @gmail.com</strong> and <strong>Google Workspace</strong> accounts with zero Google Cloud Console setup. Each account gets its own isolated persistent Chrome/Edge profile so multiple Google accounts stay signed in simultaneously with zero manual switching and automatic silent headless refresh.
+      </div>
+      <form id="connect-account-form">
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="connect-alias">Account Alias</label>
+            <input id="connect-alias" type="text" placeholder="e.g. personal, work" autocomplete="off" />
+          </div>
+          <div class="form-field">
+            <label for="connect-label">Optional Label</label>
+            <input id="connect-label" type="text" placeholder="e.g. personal, sangha" autocomplete="off" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="connect-authuser">Google authuser index (leave 0 for isolated profile)</label>
+          <input id="connect-authuser" type="number" min="0" max="20" value="0" />
+        </div>
+        <label class="form-check">
+          <input id="connect-make-default" type="checkbox" />
+          <span>Set as default Google Chat account</span>
+        </label>
+
+        <div id="modal-mokugyo-loader" class="mokugyo-overlay" role="status" aria-live="polite" style="margin-bottom:12px;">
+          <div class="mokugyo-stage">
+            <span class="mokugyo-ripple"></span>
+            <img class="mokugyo-body" src="/assets/mokugyo.png" alt="Zen mokugyo" />
+            <img class="mokugyo-mallet" src="/assets/mokugyo-mallet.png" alt="Mallet" />
+          </div>
+          <div id="modal-mokugyo-text">Waiting for Google Chat sign-in in Chrome/Edge…</div>
+        </div>
+        <div id="modal-connect-status" class="modal-status-msg"></div>
+
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button id="btn-cancel-connect" type="button">Cancel</button>
+          <button id="btn-submit-connect" class="primary" type="submit">Launch Sign-In Window</button>
+        </div>
+      </form>
+    </div>
+  </div>
   <div id="toast" class="toast"></div>
 
   <script>
     let currentState = {initial_json};
     let sessionToken = sessionStorage.getItem("roshi_hosting_bearer") || "";
+    let accountsState = {{ accounts: [], default_account: null, webhooks_count: 0, active_job: null, is_loopback_client: true }};
+    let accountPollTimer = null;
+    let lastNotifiedJobKey = "";
+
+    function esc(s) {{
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }}
+
+    function modeBadgeHtml(mode) {{
+      const m = String(mode || "web").toLowerCase();
+      if (m === "web") return '<span class="badge badge-web">Web Session</span>';
+      if (m === "oauth") return '<span class="badge badge-oauth">OAuth</span>';
+      if (m === "service_account") return '<span class="badge badge-sa">Service Account</span>';
+      return '<span class="badge">' + esc(m) + '</span>';
+    }}
+
+    function renderAccounts(data) {{
+      accountsState = data || accountsState;
+      const listEl = document.getElementById("accounts-list");
+      const accounts = accountsState.accounts || [];
+      const canMutate = accountsState.is_loopback_client !== false && currentState.is_loopback_client !== false;
+
+      document.getElementById("m-accounts").textContent = String(accounts.length);
+      document.getElementById("m-default-account").textContent = accountsState.default_account
+        ? ("Default: " + accountsState.default_account + " · " + String(accountsState.webhooks_count ?? 0) + " webhooks")
+        : "Safe metadata only · zero secrets";
+
+      const addBtn = document.getElementById("btn-open-connect-modal");
+      addBtn.disabled = !canMutate;
+      addBtn.title = canMutate ? "Connect a new Google Chat account" : "Local loopback only";
+
+      if (!accounts.length) {{
+        listEl.innerHTML =
+          '<div class="accounts-empty">' +
+          '<div style="color:var(--text);font-weight:600;margin-bottom:6px;">No Google Chat accounts connected yet</div>' +
+          '<div>Use <strong>+ Add Account</strong> for Zero-GCP Web Session sign-in (works for personal @gmail.com &amp; Workspace with isolated Chrome/Edge profiles).</div>' +
+          '</div>';
+      }} else {{
+        listEl.innerHTML = accounts.map((acct) => {{
+          const alias = acct.alias || "";
+          const email = acct.email || "";
+          const isDef = !!acct.is_default;
+          const labels = Array.isArray(acct.labels) ? acct.labels : [];
+          const labelHtml = labels.length
+            ? '<div class="label-pills">' + labels.map((lbl) =>
+                '<span class="label-pill">' + esc(lbl) +
+                (canMutate
+                  ? ' <button type="button" data-acct-act="remove_label" data-alias="' + esc(alias) + '" data-label="' + esc(lbl) + '" title="Remove label">×</button>'
+                  : '') +
+                '</span>'
+              ).join("") + '</div>'
+            : '';
+          const metaParts = [];
+          if (acct.has_browser_profile) metaParts.push("Isolated Chrome/Edge profile");
+          if (acct.last_verified_at) metaParts.push("Verified: " + acct.last_verified_at);
+          else metaParts.push("Not verified yet");
+
+          const disAttr = canMutate ? "" : ' disabled title="Local loopback only"';
+          return (
+            '<div class="account-row">' +
+              '<div class="account-info">' +
+                '<div class="account-title-line">' +
+                  '<span class="account-alias">' + esc(alias) + '</span>' +
+                  modeBadgeHtml(acct.mode) +
+                  (isDef ? '<span class="badge badge-default">DEFAULT</span>' : '') +
+                '</div>' +
+                (email ? '<div class="account-email">' + esc(email) + '</div>' : '') +
+                labelHtml +
+                '<div class="account-meta">' + metaParts.map((m) => '<span>' + esc(m) + '</span>').join("") + '</div>' +
+              '</div>' +
+              '<div class="account-actions">' +
+                (!isDef ? '<button type="button" class="btn-sm" data-acct-act="set_default" data-alias="' + esc(alias) + '"' + disAttr + '>Make Default</button>' : '') +
+                '<button type="button" class="btn-sm" data-acct-act="add_label" data-alias="' + esc(alias) + '"' + disAttr + '>+ Label</button>' +
+                '<button type="button" class="btn-sm" data-acct-act="refresh" data-alias="' + esc(alias) + '"' + disAttr + '>Silent Refresh</button>' +
+                '<button type="button" class="btn-sm btn-danger" data-acct-act="remove" data-alias="' + esc(alias) + '"' + disAttr + '>Remove</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }}).join("");
+      }}
+
+      const job = accountsState.active_job;
+      const banner = document.getElementById("account-job-banner");
+      const bannerText = document.getElementById("account-job-text");
+      const modalLoader = document.getElementById("modal-mokugyo-loader");
+      const modalText = document.getElementById("modal-mokugyo-text");
+      const modalStatus = document.getElementById("modal-connect-status");
+      const modalOpen = document.getElementById("connect-account-modal").classList.contains("open");
+
+      if (job && job.status === "running") {{
+        bannerText.textContent = job.message || "Working on account…";
+        banner.classList.add("active");
+        if (modalOpen && job.kind === "connect") {{
+          modalText.textContent = job.message || "Waiting for Google Chat sign-in in Chrome/Edge…";
+          modalLoader.classList.add("active");
+          document.getElementById("btn-submit-connect").disabled = true;
+        }}
+        scheduleAccountPoll();
+      }} else {{
+        banner.classList.remove("active");
+        modalLoader.classList.remove("active");
+        document.getElementById("btn-submit-connect").disabled = false;
+        stopAccountPoll();
+        if (job && job.job_id && (job.status === "completed" || job.status === "failed")) {{
+          const key = job.job_id + ":" + job.status;
+          if (key !== lastNotifiedJobKey) {{
+            lastNotifiedJobKey = key;
+            if (job.status === "completed") {{
+              toast(job.message || ("Account " + (job.alias || "") + " ready"));
+              if (modalOpen && job.kind === "connect") {{
+                modalStatus.className = "modal-status-msg ok";
+                modalStatus.textContent = job.message || "Connected!";
+                setTimeout(() => closeConnectModal(), 900);
+              }}
+            }} else {{
+              toast(job.message || "Account operation failed");
+              if (modalOpen && job.kind === "connect") {{
+                modalStatus.className = "modal-status-msg err";
+                modalStatus.textContent = job.error || job.message || "Sign-in failed.";
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}
+
+    function scheduleAccountPoll() {{
+      if (accountPollTimer) return;
+      accountPollTimer = setInterval(() => {{
+        loadAccounts({{ quiet: true }});
+      }}, 1500);
+    }}
+
+    function stopAccountPoll() {{
+      if (accountPollTimer) {{
+        clearInterval(accountPollTimer);
+        accountPollTimer = null;
+      }}
+    }}
+
+    async function loadAccounts(opts) {{
+      const quiet = !!(opts && opts.quiet);
+      if (!quiet) showLoader(true, "Loading connected Google Chat accounts…");
+      try {{
+        const res = await fetch("/api/v1/accounts", {{ headers: authHeaders() }});
+        if (res.status === 401) {{
+          document.getElementById("lan-auth-banner").style.display = "block";
+          return null;
+        }}
+        if (!res.ok) return null;
+        const data = await res.json();
+        renderAccounts(data);
+        return data;
+      }} catch (err) {{
+        if (!quiet) toast("Failed to load accounts: " + err.message);
+        return null;
+      }} finally {{
+        if (!quiet) showLoader(false);
+      }}
+    }}
+
+    function openConnectModal() {{
+      document.getElementById("modal-connect-status").textContent = "";
+      document.getElementById("modal-connect-status").className = "modal-status-msg";
+      document.getElementById("modal-mokugyo-loader").classList.remove("active");
+      document.getElementById("btn-submit-connect").disabled = false;
+      document.getElementById("connect-account-modal").classList.add("open");
+      document.getElementById("connect-alias").focus();
+    }}
+
+    function closeConnectModal() {{
+      document.getElementById("connect-account-modal").classList.remove("open");
+    }}
+
+    async function runAccountAction(payload, loaderMsg) {{
+      showLoader(true, loaderMsg || "Updating account…");
+      try {{
+        const res = await fetch("/api/v1/accounts/action", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          toast(data.error || ("Error " + res.status));
+          return null;
+        }}
+        await loadAccounts({{ quiet: true }});
+        return data;
+      }} catch (err) {{
+        toast("Account action failed: " + err.message);
+        return null;
+      }} finally {{
+        showLoader(false);
+      }}
+    }}
+
+    async function triggerAccountRefresh(alias) {{
+      try {{
+        const res = await fetch("/api/v1/accounts/refresh", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{ account: alias }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          toast(data.error || ("Refresh error " + res.status));
+          return;
+        }}
+        toast("Started silent refresh for " + alias);
+        await loadAccounts({{ quiet: true }});
+      }} catch (err) {{
+        toast("Refresh failed: " + err.message);
+      }}
+    }}
 
     function showLoader(on, msg) {{
       const el = document.getElementById("mokugyo-loader");
@@ -807,9 +1195,99 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       sessionToken = v;
       sessionStorage.setItem("roshi_hosting_bearer", v);
       refreshStatus();
+      loadAccounts({{ quiet: true }});
+    }});
+
+    document.getElementById("btn-open-connect-modal").addEventListener("click", openConnectModal);
+    document.getElementById("btn-close-connect-modal").addEventListener("click", closeConnectModal);
+    document.getElementById("btn-cancel-connect").addEventListener("click", closeConnectModal);
+    document.getElementById("btn-refresh-accounts").addEventListener("click", () => loadAccounts({{ quiet: false }}));
+    document.getElementById("connect-account-modal").addEventListener("click", (ev) => {{
+      if (ev.target && ev.target.id === "connect-account-modal") closeConnectModal();
+    }});
+
+    document.getElementById("connect-account-form").addEventListener("submit", async (ev) => {{
+      ev.preventDefault();
+      const alias = document.getElementById("connect-alias").value.trim();
+      const label = document.getElementById("connect-label").value.trim();
+      const authuser = parseInt(document.getElementById("connect-authuser").value || "0", 10) || 0;
+      const makeDefault = document.getElementById("connect-make-default").checked;
+      const modalStatus = document.getElementById("modal-connect-status");
+      const modalLoader = document.getElementById("modal-mokugyo-loader");
+      const modalText = document.getElementById("modal-mokugyo-text");
+
+      modalStatus.textContent = "";
+      modalStatus.className = "modal-status-msg";
+      modalText.textContent = "Launching isolated Chrome/Edge profile for Google Chat sign-in…";
+      modalLoader.classList.add("active");
+      document.getElementById("btn-submit-connect").disabled = true;
+
+      try {{
+        const res = await fetch("/api/v1/accounts/connect", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{
+            alias: alias,
+            mode: "web",
+            label: label,
+            authuser: authuser,
+            make_default: makeDefault,
+          }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          modalLoader.classList.remove("active");
+          document.getElementById("btn-submit-connect").disabled = false;
+          modalStatus.className = "modal-status-msg err";
+          modalStatus.textContent = data.error || ("Connect failed (" + res.status + ")");
+          return;
+        }}
+        toast("Chrome/Edge sign-in window launched for " + (data.alias || alias || "account"));
+        scheduleAccountPoll();
+        await loadAccounts({{ quiet: true }});
+      }} catch (err) {{
+        modalLoader.classList.remove("active");
+        document.getElementById("btn-submit-connect").disabled = false;
+        modalStatus.className = "modal-status-msg err";
+        modalStatus.textContent = "Request failed: " + err.message;
+      }}
+    }});
+
+    document.getElementById("accounts-list").addEventListener("click", async (ev) => {{
+      const btn = ev.target.closest("button[data-acct-act]");
+      if (!btn || btn.disabled) return;
+      const act = btn.getAttribute("data-acct-act");
+      const alias = btn.getAttribute("data-alias");
+      if (!alias) return;
+
+      if (act === "set_default") {{
+        const res = await runAccountAction({{ action: "set_default", account: alias }}, "Setting default account…");
+        if (res) toast("Default account set to " + alias);
+      }} else if (act === "add_label") {{
+        const lbl = window.prompt("Add label for " + alias + " (e.g. personal, work):");
+        if (lbl && lbl.trim()) {{
+          const res = await runAccountAction({{ action: "add_label", account: alias, label: lbl.trim() }}, "Adding label…");
+          if (res) toast("Added label '" + lbl.trim() + "' to " + alias);
+        }}
+      }} else if (act === "remove_label") {{
+        const lbl = btn.getAttribute("data-label") || "";
+        if (lbl) {{
+          const res = await runAccountAction({{ action: "remove_label", account: alias, label: lbl }}, "Removing label…");
+          if (res) toast("Removed label '" + lbl + "'");
+        }}
+      }} else if (act === "refresh") {{
+        await triggerAccountRefresh(alias);
+      }} else if (act === "remove") {{
+        const ok = window.confirm("Disconnect account '" + alias + "'? Local vaulted messages will NOT be deleted.");
+        if (ok) {{
+          const res = await runAccountAction({{ action: "remove", account: alias }}, "Disconnecting account…");
+          if (res) toast("Disconnected " + alias + " (vault preserved)");
+        }}
+      }}
     }});
 
     render(currentState);
+    loadAccounts({{ quiet: true }});
   </script>
   {app_install_widget}
 </body>
@@ -827,8 +1305,11 @@ class HostingManager:
         status_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._explicit_state_dir = Path(state_dir).expanduser() if state_dir is not None else None
-        self._status_provider = status_provider or _default_service_metadata
+        self._status_provider = status_provider or (lambda: _default_service_metadata(state_dir=self.state_dir))
         self._lock = threading.RLock()
+        self._connect_jobs_lock = threading.Lock()
+        self._connect_jobs: dict[str, dict[str, Any]] = {}
+        self._latest_connect_job_id: str | None = None
         self._server: _SanctuaryHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_host: str | None = None
@@ -1011,6 +1492,294 @@ class HostingManager:
             "token_preview": mask_token(cfg.bearer_token),
         }
 
+    # ------------------------------------------------------------------
+    # Multi-Account Manager & Background Connect / Refresh Job Tracker
+    # ------------------------------------------------------------------
+
+    def get_account_store(self) -> AccountStore:
+        return AccountStore(state_dir=self.state_dir)
+
+    @staticmethod
+    def _copy_safe_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not job:
+            return None
+        copied = dict(job)
+        if isinstance(copied.get("account"), dict):
+            copied["account"] = dict(copied["account"])
+        return copied
+
+    def get_active_connect_job(self) -> dict[str, Any] | None:
+        """Return currently running connect/refresh job, or most recent job (safe metadata only)."""
+        with self._connect_jobs_lock:
+            for job in reversed(list(self._connect_jobs.values())):
+                if job.get("status") == "running":
+                    return self._copy_safe_job(job)
+            if self._latest_connect_job_id and self._latest_connect_job_id in self._connect_jobs:
+                return self._copy_safe_job(self._connect_jobs[self._latest_connect_job_id])
+            return None
+
+    def list_accounts_safe(self, *, is_loopback_client: bool = True) -> dict[str, Any]:
+        """Return safe connected accounts list, webhook count, and active background job (zero secrets)."""
+        store = self.get_account_store()
+        accounts = [a.safe_dict() for a in store.list_accounts()]
+        webhooks = store.list_webhooks()
+        return {
+            "accounts": accounts,
+            "default_account": store.get_default_alias(),
+            "webhooks_count": len(webhooks),
+            "active_job": self.get_active_connect_job(),
+            "is_loopback_client": bool(is_loopback_client),
+            "canonical_url": CANONICAL_URL,
+        }
+
+    def start_connect_account_job(
+        self,
+        *,
+        alias: str = "",
+        mode: str = "web",
+        label: str = "",
+        authuser: int = 0,
+        make_default: bool = False,
+        timeout_seconds: int = 180,
+    ) -> dict[str, Any]:
+        """Launch a background daemon thread to connect a Google Chat account (zero-GCP web or OAuth)."""
+        clean_mode = (mode or "web").strip().lower()
+        if clean_mode not in ("web", "oauth"):
+            raise ValueError("Unsupported mode. Use 'web' (zero-GCP Chrome/Edge profile) or 'oauth'.")
+        try:
+            authuser_int = int(authuser)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("`authuser` must be a non-negative integer.") from exc
+        if authuser_int < 0:
+            raise ValueError("`authuser` must be >= 0.")
+
+        raw_alias = (alias or "").strip()
+        job_alias = slugify_account(raw_alias) if raw_alias else f"{clean_mode}_{authuser_int}"
+        clean_label = (label or "").strip()
+        timeout_int = max(15, min(600, int(timeout_seconds or 180)))
+
+        job_id = f"job_{secrets.token_hex(6)}"
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "kind": "connect",
+            "alias": job_alias,
+            "mode": clean_mode,
+            "label": clean_label,
+            "authuser": authuser_int,
+            "status": "running",
+            "message": (
+                f"Opening isolated Chrome/Edge profile for '{job_alias}' Google Chat sign-in…"
+                if clean_mode == "web"
+                else f"Opening Google OAuth browser sign-in for '{job_alias}'…"
+            ),
+            "started_at": _now_iso(),
+            "finished_at": None,
+            "account": None,
+            "error": None,
+        }
+
+        with self._connect_jobs_lock:
+            for existing in self._connect_jobs.values():
+                if existing.get("status") == "running" and existing.get("alias") == job_alias:
+                    raise RuntimeError(f"A connect or refresh job is already running for account {job_alias!r}.")
+            self._connect_jobs[job_id] = job
+            self._latest_connect_job_id = job_id
+
+        state_dir = self.state_dir
+
+        def _worker() -> None:
+            store = AccountStore(state_dir=state_dir)
+            try:
+                if clean_mode == "web":
+                    res = browser_login_web_session(
+                        store,
+                        alias=raw_alias or None,
+                        authuser=authuser_int,
+                        headless=False,
+                        timeout_seconds=timeout_int,
+                        make_default=bool(make_default),
+                    )
+                else:
+                    res = oauth_login_loopback(
+                        store,
+                        alias=raw_alias or None,
+                        timeout_seconds=timeout_int,
+                        make_default=bool(make_default),
+                    )
+                acct_safe = dict(res.get("account") or {})
+                connected_alias = str(acct_safe.get("alias") or job_alias)
+                if clean_label:
+                    labeled = store.add_label(connected_alias, clean_label)
+                    acct_safe = labeled.safe_dict()
+                email_part = f" ({acct_safe['email']})" if acct_safe.get("email") else ""
+                with self._connect_jobs_lock:
+                    cur = self._connect_jobs[job_id]
+                    cur["status"] = "completed"
+                    cur["alias"] = connected_alias
+                    cur["account"] = acct_safe
+                    cur["message"] = f"Connected {connected_alias}{email_part}"
+                    cur["finished_at"] = _now_iso()
+            except Exception as exc:
+                err_msg = _sanitize_job_error(exc)
+                with self._connect_jobs_lock:
+                    cur = self._connect_jobs[job_id]
+                    cur["status"] = "failed"
+                    cur["error"] = err_msg
+                    cur["message"] = f"Connect failed: {err_msg}"
+                    cur["finished_at"] = _now_iso()
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"roshi-gchat-connect-{job_alias}",
+        ).start()
+
+        return {
+            "status": "started",
+            "job_id": job_id,
+            "alias": job_alias,
+            "mode": clean_mode,
+            "job": self._copy_safe_job(job),
+        }
+
+    def start_refresh_account_job(
+        self,
+        *,
+        account: str | None = None,
+        timeout_seconds: int = 45,
+    ) -> dict[str, Any]:
+        """Launch a background daemon thread for silent headless web refresh or OAuth token verification."""
+        store = self.get_account_store()
+        profile = store.get_account(account)
+        timeout_int = max(12, min(180, int(timeout_seconds or 45)))
+
+        job_id = f"job_{secrets.token_hex(6)}"
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "kind": "refresh",
+            "alias": profile.alias,
+            "mode": profile.mode,
+            "status": "running",
+            "message": (
+                f"Silently refreshing '{profile.alias}' web session in headless Chrome/Edge…"
+                if profile.mode == "web"
+                else f"Verifying '{profile.alias}' ({profile.mode}) credentials…"
+            ),
+            "started_at": _now_iso(),
+            "finished_at": None,
+            "account": None,
+            "error": None,
+        }
+
+        with self._connect_jobs_lock:
+            for existing in self._connect_jobs.values():
+                if existing.get("status") == "running" and existing.get("alias") == profile.alias:
+                    raise RuntimeError(f"A connect or refresh job is already running for account {profile.alias!r}.")
+            self._connect_jobs[job_id] = job
+            self._latest_connect_job_id = job_id
+
+        state_dir = self.state_dir
+        target_alias = profile.alias
+        target_mode = profile.mode
+
+        def _worker() -> None:
+            worker_store = AccountStore(state_dir=state_dir)
+            try:
+                if target_mode == "web":
+                    res = refresh_web_session(worker_store, target_alias, timeout_seconds=timeout_int)
+                    acct_safe = dict(res.get("account") or worker_store.get_account(target_alias).safe_dict())
+                    done_msg = f"Silently refreshed '{target_alias}' web session"
+                else:
+                    prof = worker_store.get_account(target_alias)
+                    _ = get_valid_bearer_token(worker_store, prof)  # Never expose raw token!
+                    if prof.mode != "env":
+                        prof.last_verified_at = _now_iso()
+                        prof = worker_store.upsert_account(prof, make_default=prof.is_default)
+                    acct_safe = prof.safe_dict()
+                    done_msg = f"Verified '{target_alias}' ({prof.mode}) token"
+
+                with self._connect_jobs_lock:
+                    cur = self._connect_jobs[job_id]
+                    cur["status"] = "completed"
+                    cur["account"] = acct_safe
+                    cur["message"] = done_msg
+                    cur["finished_at"] = _now_iso()
+            except Exception as exc:
+                err_msg = _sanitize_job_error(exc)
+                with self._connect_jobs_lock:
+                    cur = self._connect_jobs[job_id]
+                    cur["status"] = "failed"
+                    cur["error"] = err_msg
+                    cur["message"] = f"Refresh failed: {err_msg}"
+                    cur["finished_at"] = _now_iso()
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"roshi-gchat-refresh-{target_alias}",
+        ).start()
+
+        return {
+            "status": "started",
+            "job_id": job_id,
+            "alias": target_alias,
+            "mode": target_mode,
+            "job": self._copy_safe_job(job),
+        }
+
+    def perform_account_action(
+        self,
+        *,
+        action: str,
+        account: str,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """Execute set_default, add_label, remove_label, or remove via AccountStore (never deletes vault)."""
+        act = (action or "").strip().lower()
+        acct = (account or "").strip()
+        if not acct:
+            raise ValueError("`account` is required.")
+        store = self.get_account_store()
+
+        if act == "set_default":
+            prof = store.set_default_account(acct)
+            return {
+                "status": "ok",
+                "action": "set_default",
+                "default_account": prof.alias,
+                "account": prof.safe_dict(),
+                "accounts": [a.safe_dict() for a in store.list_accounts()],
+            }
+        if act == "add_label":
+            prof = store.add_label(acct, label)
+            return {
+                "status": "ok",
+                "action": "add_label",
+                "account": prof.safe_dict(),
+                "accounts": [a.safe_dict() for a in store.list_accounts()],
+            }
+        if act == "remove_label":
+            prof = store.remove_label(acct, label)
+            return {
+                "status": "ok",
+                "action": "remove_label",
+                "account": prof.safe_dict(),
+                "accounts": [a.safe_dict() for a in store.list_accounts()],
+            }
+        if act == "remove":
+            res = store.remove_account(acct)
+            return {
+                "status": "ok",
+                "action": "remove",
+                "removed": res["removed"],
+                "remaining_accounts": res["remaining_accounts"],
+                "default_account": store.get_default_alias(),
+                "accounts": [a.safe_dict() for a in store.list_accounts()],
+            }
+        raise ValueError(
+            "Unsupported action. Use 'set_default', 'add_label', 'remove_label', or 'remove'."
+        )
+
     def _schedule_rebind(self, target_port: int) -> None:
         def _worker() -> None:
             time.sleep(0.04)
@@ -1109,6 +1878,12 @@ class HostingManager:
                     if not self._enforce_access(require_auth_if_intranet=True):
                         return
                     self._send_json(manager.status(is_loopback_client=self._client_is_loopback()))
+                    return
+
+                if path == "/api/v1/accounts":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    self._send_json(manager.list_accounts_safe(is_loopback_client=self._client_is_loopback()))
                     return
 
                 if path == "/manifest.webmanifest":
@@ -1248,6 +2023,59 @@ class HostingManager:
                             hosting_manager=manager,
                         )
                         self._send_json(res)
+                        return
+
+                if path in (
+                    "/api/v1/accounts/connect",
+                    "/api/v1/accounts/refresh",
+                    "/api/v1/accounts/action",
+                ):
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Account management endpoints are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        if path == "/api/v1/accounts/connect":
+                            res = manager.start_connect_account_job(
+                                alias=str(body.get("alias") or ""),
+                                mode=str(body.get("mode") or "web"),
+                                label=str(body.get("label") or ""),
+                                authuser=int(body.get("authuser", 0) or 0),
+                                make_default=bool(body.get("make_default", False)),
+                                timeout_seconds=int(body.get("timeout_seconds", 180) or 180),
+                            )
+                            self._send_json(res)
+                            return
+                        if path == "/api/v1/accounts/refresh":
+                            acct_name = body.get("account") or body.get("alias")
+                            res = manager.start_refresh_account_job(
+                                account=str(acct_name) if acct_name else None,
+                                timeout_seconds=int(body.get("timeout_seconds", 45) or 45),
+                            )
+                            self._send_json(res)
+                            return
+                        if path == "/api/v1/accounts/action":
+                            acct_name = str(body.get("account") or body.get("alias") or "")
+                            res = manager.perform_account_action(
+                                action=str(body.get("action") or ""),
+                                account=acct_name,
+                                label=str(body.get("label") or ""),
+                            )
+                            self._send_json(res)
+                            return
+                    except LookupError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                        return
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    except RuntimeError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.CONFLICT)
                         return
 
                 if path != "/api/v1/hosting":

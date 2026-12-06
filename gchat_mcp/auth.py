@@ -1232,7 +1232,11 @@ def browser_login_web_session(
     timeout_seconds: int = 180,
     make_default: bool = False,
 ) -> dict[str, Any]:
-    """Launch isolated Chrome/Edge profile to sign into chat.google.com (works on personal Gmail & Workspace)."""
+    """Launch isolated Chrome/Edge profile to sign into chat.google.com (works on personal Gmail & Workspace).
+
+    When `headless=True`, performs a silent refresh against the account's existing persistent
+    `browser_profile/` without opening a visible window.
+    """
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -1240,10 +1244,23 @@ def browser_login_web_session(
             "Playwright is not installed. Install with `pip install playwright`."
         ) from exc
 
+    existing_profile: AccountProfile | None = None
+    if alias:
+        try:
+            cand = store.get_account(alias)
+            if cand.mode == "web":
+                existing_profile = cand
+        except LookupError:
+            existing_profile = None
+
     channel, browser_path = detect_system_browser_channel()
-    slug = slugify_account(alias or f"web_{authuser}")
+    slug = existing_profile.alias if existing_profile else slugify_account(alias or f"web_{authuser}")
     acct_dir = store.accounts_dir / slug
-    profile_dir = acct_dir / "browser_profile"
+    profile_dir = (
+        Path(existing_profile.profile_dir)
+        if (existing_profile and existing_profile.profile_dir)
+        else (acct_dir / "browser_profile")
+    )
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     target_url = f"{CHAT_WEB_ORIGIN}/u/{int(authuser)}/"
@@ -1253,7 +1270,7 @@ def browser_login_web_session(
     with sync_playwright() as p:
         launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(profile_dir),
-            "headless": headless,
+            "headless": bool(headless),
             "args": ["--disable-blink-features=AutomationControlled"],
         }
         if channel:
@@ -1268,7 +1285,8 @@ def browser_login_web_session(
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
 
-            deadline = time.time() + max(12, int(timeout_seconds))
+            start_ts = time.time()
+            deadline = start_ts + max(12, int(timeout_seconds))
             while time.time() < deadline:
                 cur_url = page.url or ""
                 cookies = context.cookies(["https://chat.google.com", "https://mail.google.com", "https://google.com"])
@@ -1295,9 +1313,9 @@ def browser_login_web_session(
                         pass
                     captured_cookies = cookies
                     break
+                if headless and "accounts.google.com" in cur_url and (time.time() - start_ts) >= 12:
+                    break
                 page.wait_for_timeout(1500)
-                if headless and (deadline - time.time()) > 15:
-                    deadline = time.time() + 12
         finally:
             context.close()
 
@@ -1308,23 +1326,62 @@ def browser_login_web_session(
             f"Call `connect_account(alias={slug!r}, mode='web', headless=False)` to sign in."
         )
 
-    final_alias = slugify_account(alias or detected_email or slug)
+    final_alias = existing_profile.alias if existing_profile else slugify_account(alias or detected_email or slug)
+    final_email = detected_email or (existing_profile.email if existing_profile else "")
+    final_cookies_file = (
+        existing_profile.cookies_file
+        if (existing_profile and existing_profile.cookies_file)
+        else str(store.accounts_dir / final_alias / "cookies.json")
+    )
     profile = AccountProfile(
         alias=final_alias,
         mode="web",
-        email=detected_email,
+        email=final_email,
         authuser=int(authuser),
         profile_dir=str(profile_dir),
-        cookies_file=str(store.accounts_dir / final_alias / "cookies.json"),
+        cookies_file=final_cookies_file,
         last_verified_at=_now_iso(),
+        last_sync_at=existing_profile.last_sync_at if existing_profile else "",
+        labels=list(existing_profile.labels) if existing_profile else [],
     )
-    profile = store.upsert_account(profile, make_default=make_default)
+    profile = store.upsert_account(
+        profile,
+        make_default=bool(make_default or (existing_profile.is_default if existing_profile else False)),
+    )
     store.save_cookies(profile, captured_cookies)
 
     return {
-        "status": "connected",
+        "status": "refreshed" if headless else "connected",
         "mode": "web",
+        "headless": bool(headless),
         "browser_channel": channel or "playwright-chromium",
         "browser_path": browser_path or "",
         "account": profile.safe_dict(),
+    }
+
+
+def refresh_web_session(
+    store: AccountStore,
+    account: str | AccountProfile | None = None,
+    *,
+    timeout_seconds: int = 45,
+) -> dict[str, Any]:
+    """Silently refresh a `mode='web'` account's cookies via headless Chrome/Edge using its existing profile."""
+    profile = account if isinstance(account, AccountProfile) else store.get_account(account)
+    if profile.mode != "web":
+        raise ValueError(
+            f"Account {profile.alias!r} is in mode {profile.mode!r}; `refresh_web_session` only applies to mode='web'."
+        )
+    res = browser_login_web_session(
+        store,
+        alias=profile.alias,
+        authuser=int(profile.authuser),
+        headless=True,
+        timeout_seconds=timeout_seconds,
+        make_default=bool(profile.is_default),
+    )
+    return {
+        **res,
+        "status": "refreshed",
+        "headless": True,
     }

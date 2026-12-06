@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from gchat_mcp import cli, hosting, server
+from gchat_mcp import auth, cli, client as gchat_client, hosting, policy, server, vault
 
 
 def _http_call(
@@ -280,3 +280,462 @@ def test_mcp_tool_manage_hosting_and_cli_hosting(tmp_path: Path, monkeypatch: py
             port=8898,
             streamable_http_path="/mcp",
         )
+
+
+def _wait_for_job_done(port: int, job_id: str, timeout: float = 3.0) -> dict[str, Any]:
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        code, body, _ = _http_call(port, "/api/v1/accounts")
+        assert code == 200
+        data = json.loads(body)
+        job = data.get("active_job")
+        if job and job.get("job_id") == job_id and job.get("status") in ("completed", "failed"):
+            return data
+        time.sleep(0.03)
+    raise AssertionError(f"Background account job {job_id!r} did not finish within {timeout}s")
+
+
+def test_accounts_api_crud_loopback_guard_and_zero_secret_leakage(tmp_path: Path) -> None:
+    import re
+    import time
+
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+
+    # Seed web + oauth accounts + webhook with real-looking secrets on disk
+    web_prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="personal",
+            mode="web",
+            email="roshi.personal@gmail.com",
+            labels=["personal"],
+            last_verified_at="2026-06-20T10:00:00Z",
+        ),
+        make_default=True,
+    )
+    Path(web_prof.profile_dir).mkdir(parents=True, exist_ok=True)
+    store.save_cookies(
+        web_prof,
+        [
+            {"name": "SAPISID", "value": "SUPER_SECRET_SAPISID_VALUE_999"},
+            {"name": "SID", "value": "SUPER_SECRET_SID_VALUE_888"},
+        ],
+    )
+
+    oauth_prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="work",
+            mode="oauth",
+            email="roshi@sangha.org",
+            last_verified_at="2026-06-20T09:00:00Z",
+        )
+    )
+    store.save_token(
+        oauth_prof,
+        {
+            "access_token": "ya29.SECRET_ACCESS_TOKEN_777",
+            "refresh_token": "1//SECRET_REFRESH_TOKEN_666",
+            "expires_at": int(time.time()) + 3600,
+        },
+    )
+    store.add_webhook(
+        "ops",
+        "https://chat.googleapis.com/v1/spaces/S1/messages?key=SECRET_WH_KEY_555&token=SECRET_WH_TOK_444",
+        "Ops notifications",
+    )
+
+    # Seed a vaulted message to confirm `remove` NEVER deletes local vault history
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+    chat_vault.upsert_space("work", {"space_id": "spaces/S1", "display_name": "Ops"})
+    chat_vault.upsert_message(
+        "work",
+        {
+            "space_id": "spaces/S1",
+            "space_name": "Ops",
+            "message_id": "spaces/S1/messages/m1",
+            "sender_name": "Roshi",
+            "create_time": "2026-06-20T12:00:00Z",
+            "create_time_ms": 1781956800000,
+            "text": "Preserved vault record",
+        },
+    )
+
+    mgr = hosting.HostingManager(state_dir=state_dir)
+    with mock.patch.object(hosting, "register_async"):
+        mgr.start(port=0, bind_host="127.0.0.1")
+        try:
+            port = mgr.bound_port
+            assert port and port > 0
+
+            # 1. GET /api/v1/accounts returns safe metadata and ZERO secrets or raw 127.0.0.1 URLs
+            code, body, _ = _http_call(port, "/api/v1/accounts")
+            assert code == 200
+            for forbidden in (
+                "SUPER_SECRET_SAPISID_VALUE_999",
+                "SUPER_SECRET_SID_VALUE_888",
+                "ya29.SECRET_ACCESS_TOKEN_777",
+                "1//SECRET_REFRESH_TOKEN_666",
+                "SECRET_WH_KEY_555",
+                "SECRET_WH_TOK_444",
+            ):
+                assert forbidden not in body
+            assert not re.search(r"http://127\.0\.0\.1:\d+", body)
+
+            data = json.loads(body)
+            assert data["default_account"] == "personal"
+            assert data["webhooks_count"] == 1
+            assert data["active_job"] is None
+            by_alias = {a["alias"]: a for a in data["accounts"]}
+            assert set(by_alias.keys()) == {"personal", "work"}
+            assert by_alias["personal"]["mode"] == "web"
+            assert by_alias["personal"]["email"] == "roshi.personal@gmail.com"
+            assert by_alias["personal"]["labels"] == ["personal"]
+            assert by_alias["personal"]["is_default"] is True
+            assert by_alias["personal"]["has_browser_profile"] is True
+            assert by_alias["work"]["is_default"] is False
+            assert by_alias["work"]["mode"] == "oauth"
+
+            # 2. Dashboard HTML includes Multi-Account Manager UI & Zero-GCP modal with ZERO 127.0.0.1 URLs or secrets
+            code, html_body, _ = _http_call(port, "/")
+            assert code == 200
+            for expected_fragment in (
+                "Connected Google Chat Accounts",
+                "+ Add Account",
+                "Connect Google Chat Account",
+                "Zero-GCP Web Session",
+                "Silent Refresh",
+                "Make Default",
+                "+ Label",
+                "mokugyo.png",
+                "mokugyo-mallet.png",
+                "/api/v1/accounts/connect",
+                "/api/v1/accounts/refresh",
+                "/api/v1/accounts/action",
+            ):
+                assert expected_fragment in html_body
+            assert not re.search(r"http://127\.0\.0\.1:\d+", html_body)
+            assert "SUPER_SECRET_SAPISID_VALUE_999" not in html_body
+            assert "ya29.SECRET_ACCESS_TOKEN_777" not in html_body
+
+            # 3. Non-loopback clients are strictly blocked (403) on ALL account mutation endpoints even in intranet mode
+            code, _, _ = _http_call(port, "/api/v1/accounts", headers={"X-Forwarded-For": "192.168.1.99"})
+            assert code == 403
+
+            mgr.enable_intranet(require_auth=True, rebind=False, sync_server_manager=False)
+            raw_tok = json.loads((state_dir / "hosting.json").read_text(encoding="utf-8"))["bearer_token"]
+
+            # GET /api/v1/accounts requires Bearer token over LAN
+            code, _, _ = _http_call(port, "/api/v1/accounts", headers={"X-Forwarded-For": "192.168.1.99"})
+            assert code == 401
+            lan_headers = {"X-Forwarded-For": "192.168.1.99", "Authorization": f"Bearer {raw_tok}"}
+            code, lan_body, _ = _http_call(port, "/api/v1/accounts", headers=lan_headers)
+            assert code == 200
+            assert json.loads(lan_body)["is_loopback_client"] is False
+            assert "SUPER_SECRET_SAPISID_VALUE_999" not in lan_body
+
+            # POST /api/v1/accounts/* ALWAYS 403 for non-loopback even with valid Bearer token!
+            for ep, pl in (
+                ("/api/v1/accounts/connect", {"alias": "lan_hack", "mode": "web"}),
+                ("/api/v1/accounts/refresh", {"account": "personal"}),
+                ("/api/v1/accounts/action", {"action": "set_default", "account": "work"}),
+            ):
+                code, _, _ = _http_call(port, ep, method="POST", payload=pl, headers=lan_headers)
+                assert code == 403
+
+            # 4. Loopback POST /api/v1/accounts/action: set_default, add_label, remove_label, remove
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "add_label", "account": "work", "label": "Office"},
+            )
+            assert code == 200
+            assert json.loads(body)["account"]["labels"] == ["Office"]
+
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "set_default", "account": "Office"},
+            )
+            assert code == 200
+            assert json.loads(body)["default_account"] == "work"
+
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "remove_label", "account": "work", "label": "office"},
+            )
+            assert code == 200
+            assert json.loads(body)["account"]["labels"] == []
+
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "remove", "account": "work"},
+            )
+            assert code == 200
+            rm_res = json.loads(body)
+            assert rm_res["removed"] == "work"
+            assert rm_res["default_account"] == "personal"
+            # Vaulted messages MUST remain intact!
+            assert chat_vault.stats()["messages"] == 1
+
+            # Validation errors
+            code, _, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "bogus", "account": "personal"},
+            )
+            assert code == 400
+            code, _, _ = _http_call(
+                port,
+                "/api/v1/accounts/action",
+                method="POST",
+                payload={"action": "set_default", "account": "does_not_exist"},
+            )
+            assert code == 404
+        finally:
+            mgr.stop()
+
+
+def test_accounts_background_connect_and_silent_refresh_lifecycle(tmp_path: Path) -> None:
+    import time
+
+    state_dir = tmp_path / "state"
+    mgr = hosting.HostingManager(state_dir=state_dir)
+
+    connect_calls: list[dict[str, Any]] = []
+    refresh_calls: list[dict[str, Any]] = []
+
+    def _fake_browser_login(
+        store_arg: auth.AccountStore,
+        *,
+        alias: str | None = None,
+        authuser: int = 0,
+        headless: bool = False,
+        timeout_seconds: int = 180,
+        make_default: bool = False,
+    ) -> dict[str, Any]:
+        connect_calls.append(
+            {
+                "alias": alias,
+                "authuser": authuser,
+                "headless": headless,
+                "make_default": make_default,
+            }
+        )
+        prof = store_arg.upsert_account(
+            auth.AccountProfile(
+                alias=alias or "personal",
+                mode="web",
+                email="roshi.gmail@gmail.com",
+                authuser=authuser,
+                last_verified_at="2026-06-21T01:00:00Z",
+            ),
+            make_default=make_default,
+        )
+        Path(prof.profile_dir).mkdir(parents=True, exist_ok=True)
+        store_arg.save_cookies(prof, [{"name": "SAPISID", "value": "SECRET_COOKIE_NEVER_EXPOSE"}])
+        return {"status": "connected", "mode": "web", "account": prof.safe_dict()}
+
+    def _fake_refresh_web(
+        store_arg: auth.AccountStore,
+        account: str | auth.AccountProfile | None = None,
+        *,
+        timeout_seconds: int = 45,
+    ) -> dict[str, Any]:
+        refresh_calls.append({"account": account, "timeout_seconds": timeout_seconds})
+        prof = store_arg.get_account(account if isinstance(account, str) else None)
+        prof.last_verified_at = "2026-06-21T02:30:00Z"
+        prof = store_arg.upsert_account(prof, make_default=prof.is_default)
+        return {"status": "refreshed", "mode": "web", "headless": True, "account": prof.safe_dict()}
+
+    with (
+        mock.patch.object(hosting, "register_async"),
+        mock.patch.object(hosting, "browser_login_web_session", side_effect=_fake_browser_login),
+        mock.patch.object(hosting, "refresh_web_session", side_effect=_fake_refresh_web),
+    ):
+        mgr.start(port=0, bind_host="127.0.0.1")
+        try:
+            port = mgr.bound_port
+            assert port and port > 0
+
+            # 1. Start interactive zero-GCP web session connect with optional label
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/connect",
+                method="POST",
+                payload={
+                    "alias": "personal",
+                    "mode": "web",
+                    "label": "home",
+                    "authuser": 0,
+                    "make_default": True,
+                },
+            )
+            assert code == 200
+            started = json.loads(body)
+            assert started["status"] == "started"
+            assert started["alias"] == "personal"
+            job_id = started["job_id"]
+            assert job_id.startswith("job_")
+
+            final_data = _wait_for_job_done(port, job_id)
+            assert final_data["active_job"]["status"] == "completed"
+            assert final_data["active_job"]["kind"] == "connect"
+            assert final_data["active_job"]["account"]["alias"] == "personal"
+            assert final_data["active_job"]["account"]["labels"] == ["home"]
+            assert final_data["default_account"] == "personal"
+            assert "SECRET_COOKIE_NEVER_EXPOSE" not in json.dumps(final_data)
+            assert connect_calls == [{"alias": "personal", "authuser": 0, "headless": False, "make_default": True}]
+
+            # 2. Trigger silent headless refresh for web account
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/refresh",
+                method="POST",
+                payload={"account": "personal"},
+            )
+            assert code == 200
+            ref_started = json.loads(body)
+            assert ref_started["status"] == "started"
+            ref_data = _wait_for_job_done(port, ref_started["job_id"])
+            assert ref_data["active_job"]["status"] == "completed"
+            assert ref_data["active_job"]["kind"] == "refresh"
+            assert ref_data["active_job"]["account"]["last_verified_at"] == "2026-06-21T02:30:00Z"
+            assert refresh_calls == [{"account": "personal", "timeout_seconds": 45}]
+
+            # 3. Trigger OAuth verify/refresh and ensure raw Bearer token is NEVER leaked
+            store = auth.AccountStore(state_dir=state_dir)
+            oauth_prof = store.upsert_account(
+                auth.AccountProfile(alias="workspace", mode="oauth", email="work@sangha.org")
+            )
+            store.save_token(
+                oauth_prof,
+                {"access_token": "ya29.NEVER_LEAK_OAUTH_TOKEN", "expires_at": int(time.time()) + 3600},
+            )
+            code, body, _ = _http_call(
+                port,
+                "/api/v1/accounts/refresh",
+                method="POST",
+                payload={"account": "workspace"},
+            )
+            assert code == 200
+            oauth_ref = _wait_for_job_done(port, json.loads(body)["job_id"])
+            assert oauth_ref["active_job"]["status"] == "completed"
+            assert oauth_ref["active_job"]["account"]["last_verified_at"] != ""
+            assert "ya29.NEVER_LEAK_OAUTH_TOKEN" not in json.dumps(oauth_ref)
+
+            # 4. Unknown account refresh returns 404
+            code, _, _ = _http_call(
+                port,
+                "/api/v1/accounts/refresh",
+                method="POST",
+                payload={"account": "nonexistent"},
+            )
+            assert code == 404
+        finally:
+            mgr.stop()
+
+
+def test_silent_headless_refresh_helper_and_client_auto_retry(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+
+    web_prof = store.upsert_account(
+        auth.AccountProfile(alias="personal", mode="web", email="me@gmail.com", authuser=1),
+        make_default=True,
+    )
+    oauth_prof = store.upsert_account(
+        auth.AccountProfile(alias="work", mode="oauth", email="work@sangha.org")
+    )
+
+    # 1. refresh_web_session delegates to browser_login_web_session with headless=True
+    with mock.patch.object(
+        auth,
+        "browser_login_web_session",
+        return_value={"status": "refreshed", "mode": "web", "headless": True, "account": web_prof.safe_dict()},
+    ) as mock_login:
+        res = auth.refresh_web_session(store, "personal", timeout_seconds=45)
+        assert res["status"] == "refreshed"
+        assert res["headless"] is True
+        mock_login.assert_called_once_with(
+            store,
+            alias="personal",
+            authuser=1,
+            headless=True,
+            timeout_seconds=45,
+            make_default=True,
+        )
+
+    # Non-web account rejected cleanly
+    with pytest.raises(ValueError):
+        auth.refresh_web_session(store, oauth_prof)
+
+    # 2. GoogleChatClient detects expired web session -> silently refreshes ONCE -> retries cleanly
+    client = gchat_client.GoogleChatClient(store=store, policy=pol, vault=chat_vault)
+    attempts = {"count": 0}
+
+    def _flaky_list_spaces_once(prof: auth.AccountProfile) -> list[dict[str, Any]]:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise gchat_client.WebSessionExpiredError("Redirected to accounts.google.com")
+        return [{"space_id": "spaces/WEB1", "display_name": "Personal Chat", "space_type": "SPACE"}]
+
+    with (
+        mock.patch.object(client, "_web_list_spaces_once", side_effect=_flaky_list_spaces_once),
+        mock.patch.object(
+            gchat_client,
+            "refresh_web_session",
+            return_value={"status": "refreshed", "mode": "web", "account": web_prof.safe_dict()},
+        ) as mock_refresh,
+    ):
+        listed = client.list_spaces(account="personal")
+        assert listed["count"] == 1
+        assert listed["spaces"][0]["space_id"] == "spaces/WEB1"
+        assert attempts["count"] == 2
+        mock_refresh.assert_called_once_with(store, web_prof, timeout_seconds=45)
+
+    # 3. If silent headless refresh fails, raises PermissionError cleanly (never loops!)
+    with (
+        mock.patch.object(
+            client,
+            "_web_list_spaces_once",
+            side_effect=gchat_client.WebSessionExpiredError("Missing SAPISID"),
+        ),
+        mock.patch.object(
+            gchat_client,
+            "refresh_web_session",
+            side_effect=TimeoutError("Needs interactive 2FA"),
+        ) as mock_refresh_fail,
+    ):
+        with pytest.raises(PermissionError, match="silent headless refresh failed"):
+            client.list_spaces(account="personal")
+        mock_refresh_fail.assert_called_once()
+
+    # 4. _ensure_web_session_authenticated catches accounts.google.com redirect & missing SAPISID
+    fake_page_redir = mock.MagicMock(url="https://accounts.google.com/v3/signin")
+    fake_ctx_ok_cookies = mock.MagicMock()
+    fake_ctx_ok_cookies.cookies.return_value = [{"name": "SAPISID", "value": "abc"}]
+    with pytest.raises(gchat_client.WebSessionExpiredError):
+        client._ensure_web_session_authenticated(fake_ctx_ok_cookies, fake_page_redir, web_prof)
+
+    fake_page_chat = mock.MagicMock(url="https://chat.google.com/u/1/")
+    fake_ctx_no_cookies = mock.MagicMock()
+    fake_ctx_no_cookies.cookies.return_value = [{"name": "NID", "value": "123"}]
+    with pytest.raises(gchat_client.WebSessionExpiredError):
+        client._ensure_web_session_authenticated(fake_ctx_no_cookies, fake_page_chat, web_prof)
+
+    # Valid URL + SAPISID cookie passes cleanly
+    client._ensure_web_session_authenticated(fake_ctx_ok_cookies, fake_page_chat, web_prof)

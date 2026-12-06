@@ -982,6 +982,7 @@ def test_clean_chrome_launch_has_no_unsupported_flags(tmp_path: Path) -> None:
     with (
         mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
         mock.patch.object(auth, "detect_live_browser_cdp", return_value=None),
+        mock.patch.object(auth, "_wake_live_browser_for_cdp", return_value=None),
         mock.patch("playwright.sync_api.sync_playwright", return_value=_FakePW()),
     ):
         res = auth.browser_login_web_session(store, alias="personal", browser="chrome")
@@ -1117,3 +1118,47 @@ def test_live_chrome_cdp_attach_and_headless_cookie_hydration(tmp_path: Path) ->
     assert len(added_cookies) == 1
     assert added_cookies[0]["name"] == "SAPISID"
     assert added_cookies[0]["domain"] == ".google.com"
+
+    # 4. open_remote_debugging_setup opens chrome://inspect/#remote-debugging when not yet enabled
+    with (
+        mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
+        mock.patch.object(auth, "detect_live_browser_cdp", return_value=None),
+        mock.patch.object(auth, "_wake_live_browser_for_cdp", return_value=None),
+        mock.patch.object(auth, "open_url_in_browser", return_value={"opened": True, "browser": fake_browsers[0]}) as mock_open_url,
+    ):
+        guide = auth.open_remote_debugging_setup("chrome", state_dir=tmp_path / "state")
+        assert guide["status"] == "opened_setup_page"
+        assert guide["inspect_url"] == "chrome://inspect/#remote-debugging"
+        assert guide["opened_in_browser"] is True
+        mock_open_url.assert_called_once()
+
+        # browser_login_web_session with use_live_browser=True returns guided instructions & opens page
+        res_guide = auth.browser_login_web_session(store, alias="personal", browser="chrome", use_live_browser=True)
+        assert res_guide["status"] == "needs_remote_debugging_toggle"
+        assert res_guide["inspect_url"] == "chrome://inspect/#remote-debugging"
+        assert res_guide["opened_in_browser"] is True
+
+        # HTTP endpoint POST /api/v1/auth/open-remote-debugging works on loopback and blocks non-loopback
+        mgr = hosting.HostingManager(state_dir=tmp_path / "state")
+        try:
+            st = mgr.start(port=0, sync_server_manager=False)
+            port = st["port"]
+            c_ok, b_ok, _ = _http_call(
+                port,
+                "/api/v1/auth/open-remote-debugging",
+                method="POST",
+                payload={"browser": "chrome"},
+            )
+            assert c_ok == 200
+            assert json.loads(b_ok)["inspect_url"] == "chrome://inspect/#remote-debugging"
+
+            c_lan, _, _ = _http_call(
+                port,
+                "/api/v1/auth/open-remote-debugging",
+                method="POST",
+                payload={"browser": "chrome"},
+                headers={"X-Forwarded-For": "192.168.1.99"},
+            )
+            assert c_lan == 403
+        finally:
+            mgr.stop()

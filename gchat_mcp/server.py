@@ -154,6 +154,7 @@ def connect_account(
     make_default: bool = False,
     timeout_seconds: int = 180,
     browser: str | None = None,
+    use_live_browser: bool | None = None,
 ) -> dict[str, Any]:
     """Connect a Google Chat account and store tokens/session cookies privately.
 
@@ -168,6 +169,7 @@ def connect_account(
         make_default: Set this account as the default account.
         timeout_seconds: Interactive login timeout in seconds (default 180).
         browser: Optional system browser choice ('chrome', 'msedge', 'brave', 'vivaldi', 'firefox', 'system', or executable path).
+        use_live_browser: For web mode, True attaches to the running browser profile (automatically opening chrome://inspect/#remote-debugging with instructions if not yet enabled); False uses a dedicated profile; None auto-attaches when enabled.
     """
     m = mode.strip().lower()
     if browser and browser.strip().lower() != "auto":
@@ -181,6 +183,7 @@ def connect_account(
             timeout_seconds=timeout_seconds,
             make_default=make_default,
             browser=browser,
+            use_live_browser=use_live_browser,
         )
     if m == "oauth":
         return oauth_login_loopback(

@@ -540,6 +540,71 @@ def detect_live_browser_cdp(browser_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _has_devtools_port_file(browser_id: str) -> bool:
+    """Return True if the browser's user-data directory has a `DevToolsActivePort` file (even if currently closed)."""
+    return any((udir / "DevToolsActivePort").is_file() for udir in _browser_user_data_dirs(browser_id))
+
+
+def _wake_live_browser_for_cdp(
+    browser_id: str,
+    *,
+    state_dir: Path | str | None = None,
+    wait_seconds: float = 8.0,
+) -> dict[str, Any] | None:
+    """If remote debugging was previously enabled (`DevToolsActivePort` exists) but browser is closed, launch it cleanly."""
+    live = detect_live_browser_cdp(browser_id)
+    if live is not None:
+        return live
+    if not _has_devtools_port_file(browser_id):
+        return None
+    open_url_in_browser("about:blank", browser=browser_id, state_dir=state_dir)
+    deadline = time.time() + max(2.0, float(wait_seconds))
+    while time.time() < deadline:
+        live = detect_live_browser_cdp(browser_id)
+        if live is not None:
+            return live
+        time.sleep(0.4)
+    return None
+
+
+def get_remote_debugging_url(browser_id: str) -> str:
+    """Return the built-in browser URL for enabling user-consented remote debugging."""
+    bid = (browser_id or "").strip().lower()
+    if bid == "msedge":
+        return "edge://inspect/#remote-debugging"
+    return "chrome://inspect/#remote-debugging"
+
+
+def open_remote_debugging_setup(
+    browser: str | None = None,
+    *,
+    state_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Open the browser's built-in remote debugging settings page so the user can toggle 1-click live sign-in."""
+    chosen = resolve_browser_choice(browser, state_dir=state_dir, require_chromium=True)
+    bid = str(chosen.get("id") or "chrome")
+    bname = str(chosen.get("name") or "Google Chrome")
+    inspect_url = get_remote_debugging_url(bid)
+    already_ready = bool(detect_live_browser_cdp(bid))
+    opened = False
+    if not already_ready:
+        open_res = open_url_in_browser(inspect_url, browser=bid, state_dir=state_dir)
+        opened = bool(open_res.get("opened"))
+    return {
+        "status": "already_ready" if already_ready else "opened_setup_page",
+        "live_attach_ready": already_ready,
+        "opened_in_browser": opened,
+        "browser": bid,
+        "browser_name": bname,
+        "inspect_url": inspect_url,
+        "instructions": [
+            f"1. In the {bname} tab that just opened ({inspect_url}), check 'Allow remote debugging for this browser instance'.",
+            f"2. Return to Roshi's Account Access Setup (or ask your AI assistant to proceed) — it will detect {bname} automatically.",
+            f"3. Click 'Sign In in Live {bname}' and click 'Allow' when {bname} prompts; chat.google.com opens in your already signed-in profile with zero password typing.",
+        ],
+    }
+
+
 def detect_installed_browsers() -> list[dict[str, Any]]:
     """Detect all installed system browsers (Chrome first, then Brave, Edge, Vivaldi, Opera, Chromium, Firefox)."""
     found: list[dict[str, Any]] = []
@@ -578,6 +643,7 @@ def detect_installed_browsers() -> list[dict[str, Any]]:
                     "supports_oauth": True,
                     "supports_app_window": is_chromium,
                     "live_attach_ready": bool(is_chromium and detect_live_browser_cdp(spec["id"])),
+                    "remote_debugging_url": get_remote_debugging_url(spec["id"]) if is_chromium else "",
                     "source": src,
                 }
             )
@@ -590,6 +656,9 @@ def detect_installed_browsers() -> list[dict[str, Any]]:
         seen_exes.add(norm_exe)
         reg_entry["live_attach_ready"] = bool(
             reg_entry.get("is_chromium") and detect_live_browser_cdp(str(reg_entry["id"]))
+        )
+        reg_entry["remote_debugging_url"] = (
+            get_remote_debugging_url(str(reg_entry["id"])) if reg_entry.get("is_chromium") else ""
         )
         found.append(reg_entry)
 
@@ -1997,13 +2066,29 @@ def browser_login_web_session(
 
     live_cdp = None
     if not headless and use_live_browser is not False:
-        live_cdp = detect_live_browser_cdp(str(chosen_browser.get("id") or ""))
+        bid_str = str(chosen_browser.get("id") or "")
+        live_cdp = detect_live_browser_cdp(bid_str)
+        if live_cdp is None:
+            live_cdp = _wake_live_browser_for_cdp(bid_str, state_dir=store.state_dir)
         if use_live_browser is True and live_cdp is None:
-            raise RuntimeError(
-                f"Live browser attach was requested for {chosen_browser['name']}, but remote debugging "
-                f"is not enabled yet. Open chrome://inspect/#remote-debugging in {chosen_browser['name']} "
-                "and enable 'Allow remote debugging', then try again."
+            setup_guide = open_remote_debugging_setup(
+                str(chosen_browser.get("id") or ""),
+                state_dir=store.state_dir,
             )
+            return {
+                "status": "needs_remote_debugging_toggle",
+                "mode": "web",
+                "browser": setup_guide["browser"],
+                "browser_name": setup_guide["browser_name"],
+                "inspect_url": setup_guide["inspect_url"],
+                "opened_in_browser": setup_guide["opened_in_browser"],
+                "instructions": setup_guide["instructions"],
+                "message": (
+                    f"Opened {setup_guide['inspect_url']} in {setup_guide['browser_name']}. "
+                    "Check 'Allow remote debugging for this browser instance', then retry sign-in "
+                    "to connect directly inside your signed-in browser profile with zero password entry."
+                ),
+            }
 
     with _account_wizard_lock(acct_dir):
         with sync_playwright() as p:

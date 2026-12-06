@@ -43,6 +43,7 @@ from .auth import (
     get_preferred_browser,
     get_valid_bearer_token,
     oauth_login_loopback,
+    open_remote_debugging_setup,
     probe_google_chat_reachability,
     refresh_web_session,
     resolve_browser_choice,
@@ -727,6 +728,20 @@ def render_setup_html(
       font-size: 0.78rem; font-weight: 700;
       background: rgba(52, 211, 153, 0.16); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.4);
     }}
+    .live-setup-panel {{
+      display: none;
+      margin: 0 0 14px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: linear-gradient(155deg, rgba(212, 168, 83, 0.10), rgba(56, 189, 248, 0.08));
+      border: 1px solid rgba(212, 168, 83, 0.45);
+    }}
+    .live-setup-panel.visible {{ display: block; }}
+    .live-setup-panel h3 {{ margin: 0 0 6px; font-size: 0.94rem; color: var(--gold-bright); }}
+    .live-setup-panel p {{ margin: 0 0 10px; font-size: 0.84rem; color: var(--text); line-height: 1.45; }}
+    .live-setup-steps {{ margin: 0 0 12px; padding-left: 18px; font-size: 0.83rem; color: var(--muted); line-height: 1.55; }}
+    .live-setup-steps strong {{ color: var(--text); }}
+    .live-setup-status {{ font-size: 0.82rem; color: var(--cyan); margin-top: 8px; min-height: 1.1em; }}
     .mokugyo-overlay {{
       display: none; align-items: center; gap: 12px; margin-top: 12px;
       padding: 10px 14px; border-radius: 12px;
@@ -859,6 +874,22 @@ def render_setup_html(
 
         <div class="browser-hint" id="setup-browser-hint" role="status" aria-live="polite"></div>
 
+        <div class="live-setup-panel" id="live-setup-panel">
+          <h3 id="live-setup-title">Use Your Already Signed-In Browser Profile (No Password Needed)</h3>
+          <p>Want to skip typing your Google password? Enable remote debugging once in your browser so Roshi can open Google Chat inside your existing signed-in profile:</p>
+          <ol class="live-setup-steps">
+            <li>Click <strong id="live-setup-step1-btn">Open Remote Debugging Page</strong> below (opens <code id="live-setup-url">chrome://inspect/#remote-debugging</code> in your running browser).</li>
+            <li>Check <strong>Allow remote debugging for this browser instance</strong> on that page.</li>
+            <li>Come back here &mdash; this page detects it automatically and switches to <strong>Live Profile Ready</strong> so you can sign in with 1 click.</li>
+          </ol>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-open-remote-debugging" type="button">Open Remote Debugging Page</button>
+            <button class="btn" id="btn-copy-remote-debugging" type="button">Copy URL</button>
+            <button class="btn" id="btn-check-live-browser" type="button">Check Again</button>
+          </div>
+          <div class="live-setup-status" id="live-setup-status" role="status" aria-live="polite"></div>
+        </div>
+
         <div class="actions">
           <button class="btn btn-primary" id="connect-btn" type="submit">Sign In with {html.escape(selected_browser_name)}</button>
           <a class="btn" href="/">Back to Dashboard</a>
@@ -883,6 +914,7 @@ def render_setup_html(
   <script>
     let browserInfo = {initial_browsers_json};
     let setupPollTimer = null;
+    let liveWatchTimer = null;
     let saveReqSeq = 0;
 
     function getSelectedBrowserId() {{
@@ -937,10 +969,66 @@ def render_setup_html(
         : (saveState === "saving" ? ' <span class="save-badge">Saving…</span>' : "");
 
       const liveReady = !!(bObj && bObj.live_attach_ready);
+      const canLiveAttach = !!(mode === "web" && bObj && bObj.supports_web_session);
+      const inspectUrl = (bObj && bObj.remote_debugging_url) || (selVal === "msedge" ? "edge://inspect/#remote-debugging" : "chrome://inspect/#remote-debugging");
+
+      // Keep tile badges & subtitles synced whenever live_attach_ready changes dynamically
+      ((browserInfo && browserInfo.browsers) || []).forEach(b => {{
+        const tile = document.querySelector(`#setup-browser-grid .browser-tile[data-browser-id="${{b.id}}"]`);
+        if (!tile) return;
+        const sub = tile.querySelector(".tile-sub");
+        if (sub) {{
+          sub.textContent = b.live_attach_ready
+            ? "Live signed-in profile detected · no password needed"
+            : (b.supports_web_session ? "Web Session & OAuth" : "Workspace OAuth 2.0 only");
+        }}
+        const titleEl = tile.querySelector(".tile-title");
+        if (titleEl) {{
+          const existingTag = titleEl.querySelector(".tile-tag");
+          if (b.live_attach_ready) {{
+            if (existingTag) {{
+              existingTag.className = "tile-tag tile-tag-live";
+              existingTag.textContent = "Live Profile Ready";
+            }} else {{
+              const sp = document.createElement("span");
+              sp.className = "tile-tag tile-tag-live";
+              sp.textContent = "Live Profile Ready";
+              titleEl.appendChild(sp);
+            }}
+          }}
+        }}
+      }});
+
+      const livePanel = document.getElementById("live-setup-panel");
+      if (livePanel) {{
+        const showGuide = canLiveAttach && !liveReady;
+        livePanel.classList.toggle("visible", showGuide);
+        if (showGuide) {{
+          const titleEl = document.getElementById("live-setup-title");
+          const urlEl = document.getElementById("live-setup-url");
+          const openBtn = document.getElementById("btn-open-remote-debugging");
+          const stepBtn = document.getElementById("live-setup-step1-btn");
+          if (titleEl) titleEl.textContent = "Use Your Already Signed-In " + label + " Profile (No Password Needed)";
+          if (urlEl) urlEl.textContent = inspectUrl;
+          if (openBtn) openBtn.textContent = "Open " + inspectUrl + " in " + label;
+          if (stepBtn) stepBtn.textContent = "Open " + inspectUrl + " in " + label;
+        }} else if (liveWatchTimer) {{
+          clearInterval(liveWatchTimer);
+          liveWatchTimer = null;
+        }}
+      }}
+
       if (btn && !btn.disabled) {{
-        btn.textContent = mode === "oauth"
-          ? ("Sign In in Live " + label + " (OAuth)")
-          : (liveReady ? ("Sign In in Live " + label) : ("Sign In with " + label));
+        if (mode === "oauth") {{
+          btn.textContent = "Sign In in Live " + label + " (OAuth)";
+          btn.classList.add("btn-primary");
+        }} else if (liveReady) {{
+          btn.textContent = "Sign In in Live " + label;
+          btn.classList.add("btn-primary");
+        }} else {{
+          btn.textContent = "Or Sign In with Dedicated " + label + " Profile";
+          btn.classList.remove("btn-primary");
+        }}
       }}
 
       if (mode === "web" && bObj && !bObj.supports_web_session) {{
@@ -952,10 +1040,88 @@ def render_setup_html(
       if (mode === "oauth") {{
         hint.innerHTML = `Opens Google OAuth directly inside your most recently active <strong>${{label}}</strong> window, keeping your loaded browser profile (1-click sign-in, zero flags).${{badgeHtml}}`;
       }} else if (liveReady) {{
-        hint.innerHTML = `<strong>Live ${{label}} profile detected!</strong> Opens <code>chat.google.com</code> directly as a tab inside your already-open <strong>${{label}}</strong> window (no password re-typing!). Click <strong>Allow</strong> on Chrome's prompt if shown; the temporary tab closes automatically once saved.${{badgeHtml}}`;
+        hint.innerHTML = `<strong>Live ${{label}} profile detected!</strong> Opens <code>chat.google.com</code> directly as a tab inside your already-open <strong>${{label}}</strong> window (no password re-typing!). Click <strong>Allow</strong> on ${{label}}'s prompt if shown; the temporary tab closes automatically once saved.${{badgeHtml}}`;
       }} else {{
-        hint.innerHTML = `Launches <strong>${{label}}</strong> cleanly with zero unsupported flags in a dedicated per-account profile. <em>Tip:</em> To sign in directly inside your already-open <strong>${{label}}</strong> profile without typing passwords, open <code>chrome://inspect/#remote-debugging</code>, enable <strong>Allow remote debugging</strong>, and refresh this page.${{badgeHtml}}`;
+        hint.innerHTML = `<strong>${{label}}</strong> does not have remote debugging enabled yet. Use the 1-click helper below to open <code>${{inspectUrl}}</code> and sign in with your existing profile (no password needed), or click the Sign In button to use a clean dedicated profile.${{badgeHtml}}`;
       }}
+    }}
+
+    async function refreshBrowserDetection(showFeedback) {{
+      const stEl = document.getElementById("live-setup-status");
+      try {{
+        const res = await fetch("/api/v1/auth/browsers");
+        if (!res.ok) return false;
+        const fresh = await res.json();
+        browserInfo = {{ ...browserInfo, ...fresh }};
+        updateBrowserHint("");
+        const bObj = getSelectedBrowserObj();
+        if (bObj && bObj.live_attach_ready) {{
+          if (liveWatchTimer) {{
+            clearInterval(liveWatchTimer);
+            liveWatchTimer = null;
+          }}
+          if (stEl) stEl.textContent = "";
+          return true;
+        }}
+        if (showFeedback && stEl) {{
+          stEl.textContent = "Still waiting — make sure 'Allow remote debugging for this browser instance' is checked in " + (bObj ? bObj.name : "your browser") + ".";
+        }}
+      }} catch (_err) {{}}
+      return false;
+    }}
+
+    const btnOpenRemote = document.getElementById("btn-open-remote-debugging");
+    if (btnOpenRemote) {{
+      btnOpenRemote.addEventListener("click", async () => {{
+        const stEl = document.getElementById("live-setup-status");
+        const bId = getSelectedBrowserId();
+        const bObj = getSelectedBrowserObj();
+        const bLabel = bObj ? bObj.name : bId;
+        if (stEl) stEl.textContent = "Opening remote debugging settings in " + bLabel + "…";
+        try {{
+          const res = await fetch("/api/v1/auth/open-remote-debugging", {{
+            method: "POST",
+            headers: {{"Content-Type": "application/json"}},
+            body: JSON.stringify({{ browser: bId }}),
+          }});
+          const data = await res.json();
+          if (!res.ok || data.error) {{
+            if (stEl) stEl.textContent = "Error: " + (data.error || ("HTTP " + res.status));
+            return;
+          }}
+          if (data.live_attach_ready) {{
+            await refreshBrowserDetection(false);
+            return;
+          }}
+          if (stEl) {{
+            stEl.textContent = "Opened " + data.inspect_url + " in " + data.browser_name + ". Check 'Allow remote debugging for this browser instance' — watching automatically…";
+          }}
+          if (!liveWatchTimer) {{
+            liveWatchTimer = setInterval(() => refreshBrowserDetection(false), 2000);
+          }}
+        }} catch (err) {{
+          if (stEl) stEl.textContent = "Request failed: " + err;
+        }}
+      }});
+    }}
+
+    const btnCopyRemote = document.getElementById("btn-copy-remote-debugging");
+    if (btnCopyRemote) {{
+      btnCopyRemote.addEventListener("click", async () => {{
+        const url = (document.getElementById("live-setup-url") || {{}}).textContent || "chrome://inspect/#remote-debugging";
+        const stEl = document.getElementById("live-setup-status");
+        try {{
+          await navigator.clipboard.writeText(url);
+          if (stEl) stEl.textContent = "Copied " + url + " — paste it into your browser address bar and check Allow remote debugging.";
+        }} catch (_err) {{
+          if (stEl) stEl.textContent = "Paste this into your browser address bar: " + url;
+        }}
+      }});
+    }}
+
+    const btnCheckLive = document.getElementById("btn-check-live-browser");
+    if (btnCheckLive) {{
+      btnCheckLive.addEventListener("click", () => refreshBrowserDetection(true));
     }}
 
     async function savePreferredBrowser(browserId) {{
@@ -1680,6 +1846,9 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           <div class="modal-browser-note" id="connect-browser-note" role="status" aria-live="polite">
             Launching isolated profile in your chosen browser.
           </div>
+          <div id="modal-live-setup-row" style="display:none;margin-top:8px;">
+            <button id="btn-modal-open-remote-debugging" class="btn-sm" type="button">Enable Live Profile (Open Browser Settings)</button>
+          </div>
         </fieldset>
         <div class="form-grid">
           <div class="form-field">
@@ -1910,7 +2079,13 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       if (note) {{
         note.textContent = chosen.live_attach_ready
           ? ("Live " + chosen.name + " profile detected — opens a tab directly inside your signed-in window (click Allow if prompted)" + (saveMsg ? (" · " + saveMsg) : "") + ".")
-          : ("Will open Google Chat sign-in in " + chosen.name + (saveMsg ? (" · " + saveMsg) : "") + ".");
+          : ("Remote debugging isn't enabled in " + chosen.name + " yet. Click Enable Live Profile below to skip typing your password, or launch a dedicated profile." + (saveMsg ? (" · " + saveMsg) : ""));
+      }}
+      const liveRow = document.getElementById("modal-live-setup-row");
+      const liveBtn = document.getElementById("btn-modal-open-remote-debugging");
+      if (liveRow) liveRow.style.display = chosen.live_attach_ready ? "none" : "block";
+      if (liveBtn && !chosen.live_attach_ready) {{
+        liveBtn.textContent = "Open " + (chosen.id === "msedge" ? "edge" : "chrome") + "://inspect/#remote-debugging in " + chosen.name;
       }}
       const btn = document.getElementById("btn-submit-connect");
       if (btn && !btn.disabled) {{
@@ -2181,6 +2356,32 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         syncModalBrowserUI("");
       }}
     }});
+
+    const btnModalLive = document.getElementById("btn-modal-open-remote-debugging");
+    if (btnModalLive) {{
+      btnModalLive.addEventListener("click", async () => {{
+        const chosen = getModalSelectedBrowser();
+        const note = document.getElementById("connect-browser-note");
+        if (note) note.textContent = "Opening remote debugging settings in " + chosen.name + "…";
+        try {{
+          const res = await fetch("/api/v1/auth/open-remote-debugging", {{
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({{ browser: chosen.id }}),
+          }});
+          const data = await res.json();
+          if (res.ok && !data.error) {{
+            if (note) note.textContent = "Opened " + data.inspect_url + " in " + data.browser_name + ". Check 'Allow remote debugging', then reopen or wait 2s…";
+            setTimeout(() => loadBrowserOptions(), 2500);
+            setTimeout(() => loadBrowserOptions(), 5500);
+          }} else if (note) {{
+            note.textContent = data.error || "Could not open browser settings.";
+          }}
+        }} catch (err) {{
+          if (note) note.textContent = "Request failed: " + err.message;
+        }}
+      }});
+    }}
 
     document.getElementById("connect-account-form").addEventListener("submit", async (ev) => {{
       ev.preventDefault();
@@ -3040,6 +3241,26 @@ class HostingManager:
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
+
+                if path == "/api/v1/auth/open-remote-debugging":
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Opening browser setup pages is strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        res = open_remote_debugging_setup(
+                            str(body.get("browser") or "") or None,
+                            state_dir=manager.state_dir,
+                        )
+                        self._send_json(res)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
 
                 if path == "/api/v1/auth/oauth-client":
                     if not self._client_is_loopback():

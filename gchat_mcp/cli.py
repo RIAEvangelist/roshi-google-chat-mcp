@@ -31,6 +31,7 @@ from .auth import (
     get_env_sources_summary,
     get_preferred_browser,
     oauth_login_loopback,
+    open_remote_debugging_setup,
     resolve_browser_choice,
     resolve_oauth_client_file,
     set_preferred_browser,
@@ -72,10 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument("--headless", action="store_true")
     p_login.add_argument("--default", action="store_true", dest="make_default")
     p_login.add_argument("--browser", default=None, help="System browser choice (chrome, msedge, brave, firefox, system, or path)")
+    p_login.add_argument("--live-browser", action="store_true", help="Require live running browser profile (auto-opens remote debugging page if not enabled)")
     auth_sub.add_parser("list", help="List connected accounts")
     auth_sub.add_parser("browsers", help="List installed system browsers and active default")
     p_sb = auth_sub.add_parser("set-browser", help="Set default sign-in browser (e.g. chrome, msedge, brave, auto)")
     p_sb.add_argument("browser")
+    p_elb = auth_sub.add_parser("enable-live-browser", help="Open the browser's remote debugging page so live signed-in profiles work with 0 password entry")
+    p_elb.add_argument("--browser", default=None, help="Target Chromium browser (chrome, msedge, brave, etc.)")
     p_rm = auth_sub.add_parser("remove", help="Remove an account profile")
     p_rm.add_argument("account")
     p_so = auth_sub.add_parser("setup-oauth", help="Create/import reusable Google Chat OAuth credentials.json")
@@ -306,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.auth_cmd == "set-browser":
             _print_json(set_preferred_browser(args.browser, state_dir=store.state_dir))
             return 0
+        if args.auth_cmd == "enable-live-browser":
+            _print_json(open_remote_debugging_setup(args.browser, state_dir=store.state_dir))
+            return 0
         if args.auth_cmd == "remove":
             _print_json(store.remove_account(args.account))
             return 0
@@ -341,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
                         headless=args.headless,
                         make_default=args.make_default,
                         browser=args.browser,
+                        use_live_browser=True if args.live_browser else None,
                     )
                 )
             elif args.mode == "oauth":

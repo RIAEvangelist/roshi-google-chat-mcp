@@ -34,6 +34,17 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import __version__
+from .desktop_app import (
+    APP_NAME,
+    SERVICE_WORKER_JS,
+    build_manifest_json,
+    dismiss_app_install_prompt,
+    find_installed_pwa_or_app,
+    get_desktop_session_info,
+    install_local_desktop_app,
+    open_dashboard_window,
+    render_app_install_widget,
+)
 from .roshi_ecosystem import SERVER_MANAGER_URL, register_async, register_with_server_manager
 
 SERVICE_ID = "roshi-google-chat-mcp"
@@ -312,12 +323,16 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     sm_url = html.escape(f"{SERVER_MANAGER_URL.rstrip('/')}/")
     cli_prog = html.escape(CLI_PROG)
     initial_json = json.dumps(status, ensure_ascii=False).replace("</", "<\\/")
+    app_install_widget = render_app_install_widget(APP_NAME, CANONICAL_URL)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#08101c" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/assets/logo.png" />
   <title>{svc_name} — Sanctuary Hosting Dashboard</title>
   <style>
     :root {{
@@ -796,6 +811,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
     render(currentState);
   </script>
+  {app_install_widget}
 </body>
 </html>
 """
@@ -1095,6 +1111,45 @@ class HostingManager:
                     self._send_json(manager.status(is_loopback_client=self._client_is_loopback()))
                     return
 
+                if path == "/manifest.webmanifest":
+                    if not self._enforce_access(require_auth_if_intranet=False):
+                        return
+                    manifest_body = (
+                        json.dumps(build_manifest_json(), indent=2, ensure_ascii=False) + "\n"
+                    ).encode("utf-8")
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        manifest_body,
+                        "application/manifest+json; charset=utf-8",
+                    )
+                    return
+
+                if path == "/sw.js":
+                    if not self._enforce_access(require_auth_if_intranet=False):
+                        return
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        SERVICE_WORKER_JS.encode("utf-8"),
+                        "application/javascript; charset=utf-8",
+                        extra_headers={"Service-Worker-Allowed": "/"},
+                    )
+                    return
+
+                if path == "/api/v1/app/status":
+                    if not self._enforce_access(require_auth_if_intranet=False):
+                        return
+                    loopback = self._client_is_loopback()
+                    st = find_installed_pwa_or_app(state_dir=manager.state_dir)
+                    st["is_loopback_client"] = loopback
+                    if loopback:
+                        st["desktop_session"] = get_desktop_session_info()
+                    else:
+                        st["launch_path"] = None
+                        st["shortcut_paths"] = []
+                        st["state_path"] = ""
+                    self._send_json(st)
+                    return
+
                 if path.startswith("/assets/"):
                     if not self._enforce_access(require_auth_if_intranet=False):
                         return
@@ -1131,30 +1186,79 @@ class HostingManager:
 
                 self._send_json({"error": "Not found."}, status=HTTPStatus.NOT_FOUND)
 
-            def do_POST(self) -> None:  # noqa: N802
-                parsed = urllib.parse.urlsplit(self.path)
-                if parsed.path != "/api/v1/hosting":
-                    self._send_json({"error": "Not found."}, status=HTTPStatus.NOT_FOUND)
-                    return
-
-                if not self._enforce_access(require_auth_if_intranet=True):
-                    return
-
+            def _read_json_body(self) -> dict[str, Any] | None:
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
                     length = 0
                 if length > 65536:
                     self._send_json({"error": "Payload too large."}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-                    return
-
+                    return None
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf-8") or "{}")
                     if not isinstance(body, dict):
                         raise ValueError("JSON body must be an object.")
+                    return body
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
                     self._send_json({"error": f"Invalid JSON body: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                    return None
+
+            def do_POST(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlsplit(self.path)
+                path = parsed.path
+
+                if path in ("/api/v1/app/install", "/api/v1/app/dismiss-install", "/api/v1/app/open"):
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Desktop app endpoints are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    if path == "/api/v1/app/install":
+                        cfg = manager.load_config()
+                        active_port = manager.bound_port or cfg.port
+                        res = install_local_desktop_app(
+                            port=active_port,
+                            state_dir=manager.state_dir,
+                            create_desktop_shortcut=bool(body.get("create_desktop_shortcut", True)),
+                        )
+                        status_code = HTTPStatus.OK if res.get("installed") else HTTPStatus.BAD_REQUEST
+                        self._send_json(res, status=status_code)
+                        return
+                    if path == "/api/v1/app/dismiss-install":
+                        st = dismiss_app_install_prompt(
+                            state_dir=manager.state_dir,
+                            dismissed=bool(body.get("dismissed", True)),
+                        )
+                        self._send_json({"status": "ok", "app": st})
+                        return
+                    if path == "/api/v1/app/open":
+                        cfg = manager.load_config()
+                        active_port = manager.bound_port or cfg.port
+                        res = open_dashboard_window(
+                            port=active_port,
+                            state_dir=manager.state_dir,
+                            start_path=str(body.get("start_path") or "/"),
+                            prefer_installed=bool(body.get("prefer_installed", True)),
+                            delegated=True,
+                            hosting_manager=manager,
+                        )
+                        self._send_json(res)
+                        return
+
+                if path != "/api/v1/hosting":
+                    self._send_json({"error": "Not found."}, status=HTTPStatus.NOT_FOUND)
+                    return
+
+                if not self._enforce_access(require_auth_if_intranet=True):
+                    return
+
+                body = self._read_json_body()
+                if body is None:
                     return
 
                 loopback = self._client_is_loopback()

@@ -34,6 +34,7 @@ from .auth import (
     write_antigravity_oauth_auth_json,
 )
 from .client import GoogleChatClient
+from .desktop_app import install_local_desktop_app, open_dashboard_window
 from .exporter import export_space, resume_export
 from .hosting import DEFAULT_MCP_HTTP_PORT, DEFAULT_PORT, get_hosting_manager
 from .policy import PrivacyPolicy
@@ -242,6 +243,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_hmcp.add_argument("--dashboard-port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
     p_hmcp.add_argument("--path", default="/mcp", help="Streamable HTTP MCP mount path (default /mcp)")
     p_hmcp.add_argument("--no-dashboard", action="store_true", help="Do not start companion Sanctuary Dashboard")
+    p_hopen = h_sub.add_parser("open-dashboard", help="Start the Sanctuary Dashboard if needed and open it as a native desktop app window")
+    p_hopen.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hopen.add_argument("--no-prefer-installed", action="store_true", help="Open chromeless Edge/Chrome --app window instead of installed PWA/shortcut")
+    p_hinst = h_sub.add_parser("install-app", help="Install Roshi's Google Chat as a native local desktop app shortcut")
+    p_hinst.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hinst.add_argument("--no-desktop-shortcut", action="store_true", help="Skip creating a Desktop shortcut")
 
     p_smcp = sub.add_parser("serve-mcp-http", help="Run MCP server over Streamable HTTP transport (alias for hosting serve-mcp-http)")
     p_smcp.add_argument("--port", type=int, default=None, help=f"Streamable HTTP MCP port (default {DEFAULT_MCP_HTTP_PORT})")
@@ -523,6 +530,23 @@ def main(argv: list[str] | None = None) -> int:
                 dashboard_port=args.dashboard_port,
                 streamable_http_path=args.path,
                 start_dashboard=not args.no_dashboard,
+            )
+            return 0
+        if args.h_cmd == "open-dashboard":
+            _print_json(
+                open_dashboard_window(
+                    port=args.port,
+                    prefer_installed=not args.no_prefer_installed,
+                )
+            )
+            return 0
+        if args.h_cmd == "install-app":
+            _print_json(
+                install_local_desktop_app(
+                    port=args.port if args.port is not None else mgr.load_config().port,
+                    state_dir=mgr.state_dir,
+                    create_desktop_shortcut=not args.no_desktop_shortcut,
+                )
             )
             return 0
 

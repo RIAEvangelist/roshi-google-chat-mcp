@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-00897B" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-00897B" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-12d9c4?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/MCP-2.x%20stdio%20%2B%20HTTP-12d9c4" alt="MCP 2.x stdio + HTTP">
   <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20VS%20Code-plugin-00897B" alt="Multi-AI Plugin">
@@ -31,6 +31,8 @@
 
 <p align="center">
   <strong>Directories &amp; Registries:</strong>
+  <a href="https://pypi.org/project/roshi-google-chat-mcp/">PyPI</a> &nbsp;&middot;&nbsp;
+  <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-google-chat-mcp">Official MCP Registry</a> &nbsp;&middot;&nbsp;
   <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp/releases"><strong>GitHub Releases</strong></a> &middot;
   <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-chat-mcp"><strong>Glama Directory</strong></a>
 </p>

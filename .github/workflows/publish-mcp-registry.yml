@@ -26,7 +26,7 @@ jobs:
       - name: Wait for PyPI package version to be live
         run: |
           python3 - <<'PY'
-          import json, sys, time, urllib.request, urllib.error
+          import json, sys, time, urllib.request
           data = json.load(open("server.json", encoding="utf-8"))
           pkgs = [p for p in data.get("packages", []) if p.get("registryType") == "pypi"]
           if not pkgs:

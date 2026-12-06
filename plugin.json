@@ -1,8 +1,8 @@
 {
   "name": "roshi-google-chat-mcp",
   "displayName": "Roshi's Google Chat MCP",
-  "version": "0.2.0",
-  "description": "The Buddha of Automated Communication \u2014 read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat (Workspace REST API v1, zero-GCP Web Session, and Incoming Webhooks) with a SHA-256 FTS5 vault and lockable privacy policy.",
+  "version": "0.3.0",
+  "description": "The Buddha of Automated Communication — read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat (Workspace REST API v1, zero-GCP Web Session, and Incoming Webhooks) with a SHA-256 FTS5 vault and lockable privacy policy.",
   "author": {
     "name": "RIAEvangelist (Roshi)",
     "url": "https://github.com/RIAEvangelist"

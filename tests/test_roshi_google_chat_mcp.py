@@ -800,9 +800,9 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             {"url": "https://www.googleapis.com/oauth2/v2/userinfo", "jsonPath": "email"},
         )
 
-        # Validate v0.2.0 version consistency across manifests & package
-        self.assertEqual(__version__, "0.2.0")
-        self.assertIn('version = "0.2.0"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        # Validate version consistency across manifests & package
+        self.assertEqual(__version__, "0.3.0")
+        self.assertIn(f'version = "{__version__}"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         for rel in (
             "plugin.json",
             "server.json",
@@ -810,9 +810,9 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             ".codex-plugin/plugin.json",
         ):
             manifest = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
-            self.assertEqual(manifest["version"], "0.2.0", f"Version mismatch in {rel}")
+            self.assertEqual(manifest["version"], __version__, f"Version mismatch in {rel}")
         server_manifest = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))
-        self.assertEqual(server_manifest["packages"][0]["version"], "0.2.0")
+        self.assertEqual(server_manifest["packages"][0]["version"], __version__)
 
     def test_13_encrypted_secret_vault_scoped_cookies_and_reachability_reauth(self) -> None:
         from gchat_mcp.auth import build_scoped_cookie_jar, notify_reauth_required

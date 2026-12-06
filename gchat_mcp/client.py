@@ -1026,6 +1026,40 @@ class GoogleChatClient:
                     return str(sp["space_id"])
         return normalize_space_resource(s) if re.fullmatch(r"[A-Za-z0-9_-]{6,}", s) else s
 
+    @staticmethod
+    def _sanitize_playwright_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for c in cookies or []:
+            if not isinstance(c, dict):
+                continue
+            name = str(c.get("name") or "").strip()
+            value = c.get("value")
+            domain = str(c.get("domain") or "").strip()
+            if not name or value is None or not domain:
+                continue
+            item: dict[str, Any] = {
+                "name": name,
+                "value": str(value),
+                "domain": domain,
+                "path": str(c.get("path") or "/") or "/",
+            }
+            if c.get("expires") is not None:
+                try:
+                    exp = float(c["expires"])
+                    if exp > 0:
+                        item["expires"] = exp
+                except (TypeError, ValueError):
+                    pass
+            if "httpOnly" in c:
+                item["httpOnly"] = bool(c["httpOnly"])
+            if "secure" in c:
+                item["secure"] = bool(c["secure"])
+            same_site = str(c.get("sameSite") or "").strip()
+            if same_site in ("Strict", "Lax", "None"):
+                item["sameSite"] = same_site
+            out.append(item)
+        return out
+
     def _open_web_context(self, playwright: Any, profile: AccountProfile, headless: bool = True) -> Any:
         saved_browser = (
             str(profile.extra.get("browser") or "").strip()
@@ -1046,11 +1080,20 @@ class GoogleChatClient:
         elif browser_path and Path(browser_path).is_file():
             launch_kwargs["executable_path"] = browser_path
         try:
-            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+            ctx = playwright.chromium.launch_persistent_context(**launch_kwargs)
         except Exception:
             launch_kwargs.pop("channel", None)
             launch_kwargs.pop("executable_path", None)
-            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+            ctx = playwright.chromium.launch_persistent_context(**launch_kwargs)
+
+        # Hydrate saved encrypted cookies (essential when captured from Live Chrome CDP)
+        try:
+            saved_cookies = self._sanitize_playwright_cookies(self.store.load_cookies_list(profile))
+            if saved_cookies:
+                ctx.add_cookies(saved_cookies)
+        except Exception:
+            pass
+        return ctx
 
     def _ensure_web_session_authenticated(self, context: Any, page: Any, profile: AccountProfile) -> None:
         """Detect expired/signed-out Google Chat web sessions (accounts.google.com redirect or missing SAPISID)."""

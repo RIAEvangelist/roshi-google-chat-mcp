@@ -428,8 +428,17 @@ def render_setup_html(
         is_sel = bid == selected_browser_id
         checked_attr = " checked" if is_sel else ""
         sel_cls = " selected" if is_sel else ""
-        cap_text = "Web Session &amp; OAuth" if b.get("supports_web_session") else "Workspace OAuth 2.0 only"
-        rec_tag = '<span class="tile-tag">Recommended</span>' if idx == 0 and bid == "chrome" else ""
+        cap_text = (
+            "Live signed-in profile detected · no password needed"
+            if b.get("live_attach_ready")
+            else ("Web Session &amp; OAuth" if b.get("supports_web_session") else "Workspace OAuth 2.0 only")
+        )
+        if b.get("live_attach_ready"):
+            rec_tag = '<span class="tile-tag tile-tag-live">Live Profile Ready</span>'
+        elif idx == 0 and bid == "chrome":
+            rec_tag = '<span class="tile-tag">Recommended</span>'
+        else:
+            rec_tag = ""
         browser_tiles_parts.append(
             f'<label class="browser-tile{sel_cls}" for="setup-browser-{bid_esc}" data-browser-id="{bid_esc}">'
             f'<input class="visually-hidden" type="radio" name="setup_browser" id="setup-browser-{bid_esc}" value="{bid_esc}"{checked_attr}>'
@@ -629,6 +638,9 @@ def render_setup_html(
       font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
       padding: 2px 6px; border-radius: 999px;
       background: rgba(56, 189, 248, 0.18); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.35);
+    }}
+    .tile-tag-live {{
+      background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.45);
     }}
     .tile-check {{
       display: none;
@@ -924,10 +936,11 @@ def render_setup_html(
         ? ' <span class="save-badge">&#10003; Saved default</span>'
         : (saveState === "saving" ? ' <span class="save-badge">Saving…</span>' : "");
 
+      const liveReady = !!(bObj && bObj.live_attach_ready);
       if (btn && !btn.disabled) {{
         btn.textContent = mode === "oauth"
           ? ("Sign In in Live " + label + " (OAuth)")
-          : ("Sign In with " + label);
+          : (liveReady ? ("Sign In in Live " + label) : ("Sign In with " + label));
       }}
 
       if (mode === "web" && bObj && !bObj.supports_web_session) {{
@@ -938,8 +951,10 @@ def render_setup_html(
       hint.className = "browser-hint";
       if (mode === "oauth") {{
         hint.innerHTML = `Opens Google OAuth directly inside your most recently active <strong>${{label}}</strong> window, keeping your loaded browser profile (1-click sign-in, zero flags).${{badgeHtml}}`;
+      }} else if (liveReady) {{
+        hint.innerHTML = `<strong>Live ${{label}} profile detected!</strong> Opens <code>chat.google.com</code> directly as a tab inside your already-open <strong>${{label}}</strong> window (no password re-typing!). Click <strong>Allow</strong> on Chrome's prompt if shown; the temporary tab closes automatically once saved.${{badgeHtml}}`;
       }} else {{
-        hint.innerHTML = `Launches <strong>${{label}}</strong> cleanly with zero unsupported flags in a dedicated per-account profile (Chrome isolates regular-tab cookies from local apps for security; once signed in once, it refreshes silently). For 1-click sign-in inside your live loaded Chrome profile, choose <strong>Workspace OAuth 2.0</strong> above.${{badgeHtml}}`;
+        hint.innerHTML = `Launches <strong>${{label}}</strong> cleanly with zero unsupported flags in a dedicated per-account profile. <em>Tip:</em> To sign in directly inside your already-open <strong>${{label}}</strong> profile without typing passwords, open <code>chrome://inspect/#remote-debugging</code>, enable <strong>Allow remote debugging</strong>, and refresh this page.${{badgeHtml}}`;
       }}
     }}
 
@@ -1879,7 +1894,11 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       const checked = document.querySelector('input[name="connect_browser"]:checked');
       const id = checked ? checked.value : "chrome";
       const found = modalBrowsers.find((b) => b.id === id);
-      return {{ id: id, name: found ? found.name : (id === "msedge" ? "Microsoft Edge" : "Google Chrome") }};
+      return {{
+        id: id,
+        name: found ? found.name : (id === "msedge" ? "Microsoft Edge" : "Google Chrome"),
+        live_attach_ready: !!(found && found.live_attach_ready),
+      }};
     }}
 
     function syncModalBrowserUI(saveMsg) {{
@@ -1889,11 +1908,15 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }});
       const note = document.getElementById("connect-browser-note");
       if (note) {{
-        note.textContent = "Will open Google Chat sign-in in " + chosen.name + (saveMsg ? (" · " + saveMsg) : "") + ".";
+        note.textContent = chosen.live_attach_ready
+          ? ("Live " + chosen.name + " profile detected — opens a tab directly inside your signed-in window (click Allow if prompted)" + (saveMsg ? (" · " + saveMsg) : "") + ".")
+          : ("Will open Google Chat sign-in in " + chosen.name + (saveMsg ? (" · " + saveMsg) : "") + ".");
       }}
       const btn = document.getElementById("btn-submit-connect");
       if (btn && !btn.disabled) {{
-        btn.textContent = "Launch Sign-In in " + chosen.name;
+        btn.textContent = chosen.live_attach_ready
+          ? ("Sign In in Live " + chosen.name)
+          : ("Launch Sign-In in " + chosen.name);
       }}
     }}
 
@@ -2530,6 +2553,7 @@ class HostingManager:
         clean_label = (label or "").strip()
         timeout_int = max(15, min(600, int(timeout_seconds or 180)))
 
+        live_ready = bool(chosen_browser.get("live_attach_ready"))
         job_id = f"job_{secrets.token_hex(6)}"
         job: dict[str, Any] = {
             "job_id": job_id,
@@ -2538,13 +2562,18 @@ class HostingManager:
             "mode": clean_mode,
             "browser": browser_id,
             "browser_name": browser_name,
+            "live_attach": live_ready and clean_mode == "web",
             "label": clean_label,
             "authuser": authuser_int,
             "status": "running",
             "message": (
-                f"Opening {browser_name} (isolated profile) for '{job_alias}' Google Chat sign-in…"
-                if clean_mode == "web"
-                else f"Opening Google OAuth sign-in in {browser_name} for '{job_alias}'…"
+                f"Attaching to your live {browser_name} window for '{job_alias}' — click Allow in {browser_name} if prompted…"
+                if (clean_mode == "web" and live_ready)
+                else (
+                    f"Opening {browser_name} for '{job_alias}' Google Chat sign-in…"
+                    if clean_mode == "web"
+                    else f"Opening Google OAuth sign-in in your live {browser_name} for '{job_alias}'…"
+                )
             ),
             "started_at": _now_iso(),
             "finished_at": None,

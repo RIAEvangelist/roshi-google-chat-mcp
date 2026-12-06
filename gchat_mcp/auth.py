@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -469,6 +470,76 @@ def _discover_windows_registry_browsers() -> list[dict[str, Any]]:
     return discovered
 
 
+def _browser_user_data_dirs(browser_id: str) -> list[Path]:
+    """Return standard OS user-data directories where Chromium writes `DevToolsActivePort`."""
+    bid = (browser_id or "").strip().lower()
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        mapping = {
+            "chrome": [local_app / "Google" / "Chrome" / "User Data"],
+            "msedge": [local_app / "Microsoft" / "Edge" / "User Data"],
+            "brave": [local_app / "BraveSoftware" / "Brave-Browser" / "User Data"],
+            "vivaldi": [local_app / "Vivaldi" / "User Data"],
+            "opera": [
+                Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+                / "Opera Software"
+                / "Opera Stable",
+            ],
+            "chromium": [local_app / "Chromium" / "User Data"],
+        }
+        return mapping.get(bid, [])
+    if sys.platform == "darwin":
+        app_sup = Path.home() / "Library" / "Application Support"
+        mapping = {
+            "chrome": [app_sup / "Google" / "Chrome"],
+            "msedge": [app_sup / "Microsoft Edge"],
+            "brave": [app_sup / "BraveSoftware" / "Brave-Browser"],
+            "vivaldi": [app_sup / "Vivaldi"],
+            "chromium": [app_sup / "Chromium"],
+        }
+        return mapping.get(bid, [])
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    mapping = {
+        "chrome": [cfg / "google-chrome"],
+        "msedge": [cfg / "microsoft-edge"],
+        "brave": [cfg / "BraveSoftware" / "Brave-Browser"],
+        "vivaldi": [cfg / "vivaldi"],
+        "chromium": [cfg / "chromium"],
+    }
+    return mapping.get(bid, [])
+
+
+def detect_live_browser_cdp(browser_id: str) -> dict[str, Any] | None:
+    """Detect an active user-consented `DevToolsActivePort` (e.g. Chrome's `chrome://inspect/#remote-debugging`).
+
+    Verifies the local loopback port is actually listening so stale files from closed browsers are ignored.
+    SECURITY: Never expose `ws_url` / `ws_path` in public API responses or logs.
+    """
+    for udir in _browser_user_data_dirs(browser_id):
+        port_file = udir / "DevToolsActivePort"
+        if not port_file.is_file():
+            continue
+        try:
+            lines = [ln.strip() for ln in port_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+            if len(lines) < 2:
+                continue
+            port = int(lines[0])
+            ws_path = lines[1]
+            if not (1 <= port <= 65535) or not ws_path.startswith("/"):
+                continue
+            with socket.create_connection(("127.0.0.1", port), timeout=0.35):
+                pass
+            return {
+                "browser_id": browser_id,
+                "port": port,
+                "ws_url": f"ws://127.0.0.1:{port}{ws_path}",
+                "source": "devtools_active_port",
+            }
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def detect_installed_browsers() -> list[dict[str, Any]]:
     """Detect all installed system browsers (Chrome first, then Brave, Edge, Vivaldi, Opera, Chromium, Firefox)."""
     found: list[dict[str, Any]] = []
@@ -506,6 +577,7 @@ def detect_installed_browsers() -> list[dict[str, Any]]:
                     "supports_web_session": is_chromium,
                     "supports_oauth": True,
                     "supports_app_window": is_chromium,
+                    "live_attach_ready": bool(is_chromium and detect_live_browser_cdp(spec["id"])),
                     "source": src,
                 }
             )
@@ -516,6 +588,9 @@ def detect_installed_browsers() -> list[dict[str, Any]]:
             continue
         seen_ids.add(reg_entry["id"])
         seen_exes.add(norm_exe)
+        reg_entry["live_attach_ready"] = bool(
+            reg_entry.get("is_chromium") and detect_live_browser_cdp(str(reg_entry["id"]))
+        )
         found.append(reg_entry)
 
     return found
@@ -1790,6 +1865,70 @@ def _mint_service_account_token(store: AccountStore, profile: AccountProfile) ->
     return str(tok["access_token"])
 
 
+def _poll_google_chat_session(
+    context: Any,
+    page: Any,
+    *,
+    headless: bool,
+    timeout_seconds: int,
+) -> tuple[list[dict[str, Any]], str]:
+    """Wait until `page` reaches authenticated Google Chat and return `(cookies, detected_email)`."""
+    captured_cookies: list[dict[str, Any]] = []
+    detected_email = ""
+    start_ts = time.time()
+    deadline = start_ts + max(12, int(timeout_seconds))
+    while time.time() < deadline:
+        cur_url = page.url or ""
+        cookies = context.cookies(
+            [
+                "https://chat.google.com",
+                "https://mail.google.com",
+                "https://google.com",
+                "https://accounts.google.com",
+            ]
+        )
+        cmap = {c["name"]: c["value"] for c in cookies if c.get("name")}
+        if (
+            ("chat.google.com" in cur_url or "mail.google.com/chat" in cur_url)
+            and "accounts.google.com" not in cur_url
+            and any(k in cmap for k in SAPISID_COOKIE_NAMES)
+        ):
+            # Give the SPA a short beat so account avatar & email aria-label finish rendering
+            try:
+                page.wait_for_timeout(1200)
+            except Exception:
+                pass
+            try:
+                email_guess = page.evaluate(
+                    """() => {
+                        const btn = document.querySelector('a[aria-label*="@"], button[aria-label*="@"]');
+                        if (btn) {
+                            const m = (btn.getAttribute('aria-label') || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
+                            if (m) return m[0];
+                        }
+                        return '';
+                    }"""
+                )
+                if isinstance(email_guess, str) and email_guess:
+                    detected_email = email_guess
+            except Exception:
+                pass
+            # Re-read cookies after settle so all chat.google.com cookies are captured
+            captured_cookies = context.cookies(
+                [
+                    "https://chat.google.com",
+                    "https://mail.google.com",
+                    "https://google.com",
+                    "https://accounts.google.com",
+                ]
+            )
+            break
+        if headless and "accounts.google.com" in cur_url and (time.time() - start_ts) >= 12:
+            break
+        page.wait_for_timeout(1500)
+    return captured_cookies, detected_email
+
+
 def browser_login_web_session(
     store: AccountStore,
     *,
@@ -1799,11 +1938,20 @@ def browser_login_web_session(
     timeout_seconds: int = 180,
     make_default: bool = False,
     browser: str | None = None,
+    use_live_browser: bool | None = None,
 ) -> dict[str, Any]:
-    """Launch isolated Chromium browser profile to sign into chat.google.com (works on personal Gmail & Workspace).
+    """Connect to chat.google.com (works on personal Gmail & Workspace).
 
-    When `headless=True`, performs a silent refresh against the account's existing persistent
-    `browser_profile/` without opening a visible window.
+    When `headless=False` and `use_live_browser` is True or None (auto), first checks whether
+    the chosen browser has an active user-consented remote debugging session
+    (`chrome://inspect/#remote-debugging` -> `DevToolsActivePort`). When active, opens
+    `chat.google.com` as a tab directly inside the user's running browser window with their
+    loaded profile (zero password re-typing!), captures the authenticated session cookies into
+    the encrypted local vault, closes only that temporary tab, and detaches cleanly.
+
+    Falls back to a clean zero-flag dedicated per-account browser profile when live attach is
+    not enabled or `use_live_browser=False`, and uses the per-account profile for `headless=True`
+    silent refreshes.
     """
     try:
         from playwright.sync_api import sync_playwright
@@ -1845,62 +1993,79 @@ def browser_login_web_session(
     target_url = f"{CHAT_WEB_ORIGIN}/u/{int(authuser)}/"
     captured_cookies: list[dict[str, Any]] = []
     detected_email = ""
+    auth_source = "isolated_profile"
+
+    live_cdp = None
+    if not headless and use_live_browser is not False:
+        live_cdp = detect_live_browser_cdp(str(chosen_browser.get("id") or ""))
+        if use_live_browser is True and live_cdp is None:
+            raise RuntimeError(
+                f"Live browser attach was requested for {chosen_browser['name']}, but remote debugging "
+                f"is not enabled yet. Open chrome://inspect/#remote-debugging in {chosen_browser['name']} "
+                "and enable 'Allow remote debugging', then try again."
+            )
 
     with _account_wizard_lock(acct_dir):
         with sync_playwright() as p:
-            launch_kwargs: dict[str, Any] = {
-                "user_data_dir": str(profile_dir),
-                "headless": bool(headless),
-                "ignore_default_args": ["--enable-automation", "--no-sandbox"],
-            }
-            if channel:
-                launch_kwargs["channel"] = channel
-            elif browser_path and Path(browser_path).is_file():
-                launch_kwargs["executable_path"] = browser_path
-            try:
-                context = p.chromium.launch_persistent_context(**launch_kwargs)
-            except Exception:
-                launch_kwargs.pop("channel", None)
-                launch_kwargs.pop("executable_path", None)
-                context = p.chromium.launch_persistent_context(**launch_kwargs)
-
-            try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
-
-                start_ts = time.time()
-                deadline = start_ts + max(12, int(timeout_seconds))
-                while time.time() < deadline:
-                    cur_url = page.url or ""
-                    cookies = context.cookies(["https://chat.google.com", "https://mail.google.com", "https://google.com"])
-                    cmap = {c["name"]: c["value"] for c in cookies if c.get("name")}
-                    if (
-                        ("chat.google.com" in cur_url or "mail.google.com/chat" in cur_url)
-                        and "accounts.google.com" not in cur_url
-                        and any(k in cmap for k in SAPISID_COOKIE_NAMES)
-                    ):
+            if live_cdp is not None:
+                cdp_browser = p.chromium.connect_over_cdp(
+                    str(live_cdp["ws_url"]),
+                    timeout=60_000,
+                )
+                page = None
+                try:
+                    context = cdp_browser.contexts[0] if cdp_browser.contexts else cdp_browser.new_context()
+                    page = context.new_page()
+                    try:
+                        page.bring_to_front()
+                    except Exception:
+                        pass
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
+                    captured_cookies, detected_email = _poll_google_chat_session(
+                        context,
+                        page,
+                        headless=False,
+                        timeout_seconds=timeout_seconds,
+                    )
+                    auth_source = "live_browser_cdp"
+                finally:
+                    if page is not None:
                         try:
-                            email_guess = page.evaluate(
-                                """() => {
-                                    const btn = document.querySelector('a[aria-label*="@"], button[aria-label*="@"]');
-                                    if (btn) {
-                                        const m = (btn.getAttribute('aria-label') || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
-                                        if (m) return m[0];
-                                    }
-                                    return '';
-                                }"""
-                            )
-                            if isinstance(email_guess, str) and email_guess:
-                                detected_email = email_guess
+                            page.close()
                         except Exception:
                             pass
-                        captured_cookies = cookies
-                        break
-                    if headless and "accounts.google.com" in cur_url and (time.time() - start_ts) >= 12:
-                        break
-                    page.wait_for_timeout(1500)
-            finally:
-                context.close()
+                    try:
+                        cdp_browser.close()
+                    except Exception:
+                        pass
+            else:
+                launch_kwargs: dict[str, Any] = {
+                    "user_data_dir": str(profile_dir),
+                    "headless": bool(headless),
+                    "ignore_default_args": ["--enable-automation", "--no-sandbox"],
+                }
+                if channel:
+                    launch_kwargs["channel"] = channel
+                elif browser_path and Path(browser_path).is_file():
+                    launch_kwargs["executable_path"] = browser_path
+                try:
+                    context = p.chromium.launch_persistent_context(**launch_kwargs)
+                except Exception:
+                    launch_kwargs.pop("channel", None)
+                    launch_kwargs.pop("executable_path", None)
+                    context = p.chromium.launch_persistent_context(**launch_kwargs)
+
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
+                    captured_cookies, detected_email = _poll_google_chat_session(
+                        context,
+                        page,
+                        headless=bool(headless),
+                        timeout_seconds=timeout_seconds,
+                    )
+                finally:
+                    context.close()
 
     if not captured_cookies:
         mode_note = "headless refresh" if headless else "interactive sign-in"
@@ -1921,6 +2086,7 @@ def browser_login_web_session(
     )
     merged_extra = dict(existing_profile.extra) if (existing_profile and isinstance(existing_profile.extra, dict)) else {}
     merged_extra["browser"] = chosen_browser["id"]
+    merged_extra["auth_source"] = auth_source
     profile = AccountProfile(
         alias=final_alias,
         mode="web",
@@ -1943,6 +2109,7 @@ def browser_login_web_session(
         "status": "refreshed" if headless else "connected",
         "mode": "web",
         "headless": bool(headless),
+        "auth_source": auth_source,
         "browser": chosen_browser["id"],
         "browser_name": chosen_browser["name"],
         "browser_channel": channel or chosen_browser["id"] or "playwright-chromium",

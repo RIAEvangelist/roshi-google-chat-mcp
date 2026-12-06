@@ -981,11 +981,139 @@ def test_clean_chrome_launch_has_no_unsupported_flags(tmp_path: Path) -> None:
     ]
     with (
         mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
+        mock.patch.object(auth, "detect_live_browser_cdp", return_value=None),
         mock.patch("playwright.sync_api.sync_playwright", return_value=_FakePW()),
     ):
         res = auth.browser_login_web_session(store, alias="personal", browser="chrome")
         assert res["status"] == "connected"
+        assert res["auth_source"] == "isolated_profile"
         assert "args" not in captured_kwargs
         assert "--enable-automation" in captured_kwargs.get("ignore_default_args", [])
         assert "--no-sandbox" in captured_kwargs.get("ignore_default_args", [])
         assert captured_kwargs.get("channel") == "chrome"
+
+
+def test_live_chrome_cdp_attach_and_headless_cookie_hydration(tmp_path: Path) -> None:
+    """Verify DevToolsActivePort discovery, live Chrome CDP attach, and client cookie hydration."""
+    import socket
+
+    # 1. Start a real loopback socket to verify detect_live_browser_cdp checks live reachability
+    udir = tmp_path / "chrome_udir"
+    udir.mkdir()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    live_port = srv.getsockname()[1]
+    try:
+        (udir / "DevToolsActivePort").write_text(
+            f"{live_port}\n/devtools/browser/fake-guid-1234\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(auth, "_browser_user_data_dirs", return_value=[udir]):
+            info = auth.detect_live_browser_cdp("chrome")
+            assert info is not None
+            assert info["port"] == live_port
+            assert info["ws_url"] == f"ws://127.0.0.1:{live_port}/devtools/browser/fake-guid-1234"
+    finally:
+        srv.close()
+
+    # After socket closes, stale DevToolsActivePort is ignored cleanly
+    with mock.patch.object(auth, "_browser_user_data_dirs", return_value=[udir]):
+        assert auth.detect_live_browser_cdp("chrome") is None
+
+    # 2. Live Chrome CDP attach opens a tab in contexts[0], captures cookies, closes tab & detaches cleanly
+    store = auth.AccountStore(state_dir=tmp_path / "state")
+    events: list[str] = []
+
+    class _FakeTab:
+        url = "https://chat.google.com/u/0/"
+        def bring_to_front(self) -> None:
+            events.append("bring_to_front")
+        def goto(self, target: str, **_kw: Any) -> None:
+            events.append(f"goto:{target}")
+        def wait_for_timeout(self, _ms: int) -> None:
+            pass
+        def evaluate(self, _js: str) -> str:
+            return "roshi@gmail.com"
+        def close(self) -> None:
+            events.append("tab_closed")
+
+    class _FakeLiveCtx:
+        def new_page(self) -> _FakeTab:
+            events.append("new_page")
+            return _FakeTab()
+        def cookies(self, _urls: list[str]) -> list[dict[str, Any]]:
+            return [
+                {"name": "SAPISID", "value": "live_sapisid_secret", "domain": ".google.com", "path": "/", "secure": True}
+            ]
+
+    class _FakeCDPBrowser:
+        contexts = [_FakeLiveCtx()]
+        def close(self) -> None:
+            events.append("cdp_detached")
+
+    class _FakeChromiumCDP:
+        def connect_over_cdp(self, ws_url: str, timeout: int = 0) -> _FakeCDPBrowser:
+            events.append(f"connect:{ws_url}:{timeout}")
+            return _FakeCDPBrowser()
+
+    class _FakePWCDP:
+        chromium = _FakeChromiumCDP()
+        def __enter__(self) -> "_FakePWCDP":
+            return self
+        def __exit__(self, *_a: Any) -> None:
+            pass
+
+    fake_chrome = tmp_path / "chrome.exe"
+    fake_chrome.write_text("", encoding="utf-8")
+    fake_browsers = [
+        {
+            "id": "chrome",
+            "name": "Google Chrome",
+            "executable_path": str(fake_chrome),
+            "playwright_channel": "chrome",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_oauth": True,
+            "supports_app_window": True,
+            "live_attach_ready": True,
+            "source": "known_path",
+        }
+    ]
+    fake_cdp = {
+        "browser_id": "chrome",
+        "port": 9222,
+        "ws_url": "ws://127.0.0.1:9222/devtools/browser/test-token",
+        "source": "devtools_active_port",
+    }
+    with (
+        mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
+        mock.patch.object(auth, "detect_live_browser_cdp", return_value=fake_cdp),
+        mock.patch("playwright.sync_api.sync_playwright", return_value=_FakePWCDP()),
+    ):
+        res = auth.browser_login_web_session(store, alias="gmail_live", browser="chrome")
+        assert res["status"] == "connected"
+        assert res["auth_source"] == "live_browser_cdp"
+        assert res["account"]["email"] == "roshi@gmail.com"
+        assert "connect:ws://127.0.0.1:9222/devtools/browser/test-token:60000" in events
+        assert "tab_closed" in events
+        assert "cdp_detached" in events
+
+    # 3. Client _open_web_context hydrates saved encrypted cookies into headless context
+    pol = policy.PrivacyPolicy(path=tmp_path / "state" / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=tmp_path / "vault", policy=pol)
+    client = gchat_client.GoogleChatClient(store=store, policy=pol, vault=chat_vault)
+    prof = store.get_account("gmail_live")
+    added_cookies: list[dict[str, Any]] = []
+
+    class _FakeHeadlessCtx:
+        def add_cookies(self, items: list[dict[str, Any]]) -> None:
+            added_cookies.extend(items)
+
+    fake_pw_client = mock.MagicMock()
+    fake_pw_client.chromium.launch_persistent_context.return_value = _FakeHeadlessCtx()
+    with mock.patch.object(gchat_client, "detect_system_browser_channel", return_value=("chrome", str(fake_chrome))):
+        client._open_web_context(fake_pw_client, prof, headless=True)
+    assert len(added_cookies) == 1
+    assert added_cookies[0]["name"] == "SAPISID"
+    assert added_cookies[0]["domain"] == ".google.com"

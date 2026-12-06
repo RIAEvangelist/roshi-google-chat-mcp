@@ -341,6 +341,53 @@ class _SanctuaryHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _browser_icon_svg(browser_id: str) -> str:
+    """Return a crisp 28x28 inline SVG emblem for recognized system browsers (aria-hidden)."""
+    bid = (browser_id or "").strip().lower()
+    if bid == "chrome":
+        return (
+            '<svg class="browser-icon" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">'
+            '<circle cx="24" cy="24" r="21" fill="#4285f4"/>'
+            '<path d="M24 3A21 21 0 0 1 42.2 13.5H24a10.5 10.5 0 0 0-9.1 5.25L6.5 9.2A21 21 0 0 1 24 3z" fill="#ea4335"/>'
+            '<path d="M42.2 13.5A21 21 0 0 1 24 45l8.7-15.1A10.5 10.5 0 0 0 24 13.5h18.2z" fill="#fbbc05"/>'
+            '<path d="M24 45A21 21 0 0 1 6.5 9.2l8.4 9.55A10.5 10.5 0 0 0 32.7 29.9L24 45z" fill="#34a853"/>'
+            '<circle cx="24" cy="24" r="10.5" fill="#ffffff"/>'
+            '<circle cx="24" cy="24" r="8" fill="#4285f4"/>'
+            "</svg>"
+        )
+    if bid == "msedge":
+        return (
+            '<svg class="browser-icon" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">'
+            '<circle cx="24" cy="24" r="20" fill="#0078d4"/>'
+            '<path d="M6 25c0-10.5 8.5-19 19-19 8.2 0 15.2 5.2 17.8 12.5-3.2-3.4-8.4-5-14.2-4.2-7.8 1-12.5 6.8-12.5 13 0 5.4 3.7 9.6 8.8 10.7C14.1 39.2 6 33.4 6 25z" fill="#38bdf8"/>'
+            '<path d="M16 34.5c2.8 4.4 8.2 7.5 14.3 7.5 4.8 0 9.1-1.9 12.2-5-3.8 1.5-8.4 1.6-12.6-.2-5.1-2.2-8.2-6.5-8.2-11.2 0-2.9 1.5-5.3 3.9-6.6-5.7 1.3-10.6 6.2-10.6 12.2 0 1.2.4 2.3 1 3.3z" fill="#34d399"/>'
+            "</svg>"
+        )
+    if bid == "brave":
+        return (
+            '<svg class="browser-icon" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">'
+            '<path d="M24 4l15 5 3 12-6 17-12 6-12-6-6-17 3-12z" fill="#fb542b"/>'
+            '<path d="M24 10l9 4-2 9 3 4-10 9-10-9 3-4-2-9z" fill="#fff7ed"/>'
+            '<path d="M24 22l4 5-4 4-4-4z" fill="#fb542b"/>'
+            "</svg>"
+        )
+    if bid == "firefox":
+        return (
+            '<svg class="browser-icon" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">'
+            '<circle cx="24" cy="24" r="20" fill="#7c3aed"/>'
+            '<path d="M40 20c-1 12-9 22-20 22-9 0-16-6-16-15 0-8 5-14 12-17-3 5-2 11 2 14 4 3 10 2 13-2 2-3 2-7-1-10 5 1 9 4 10 8z" fill="#f97316"/>'
+            '<circle cx="26" cy="23" r="6" fill="#facc15"/>'
+            "</svg>"
+        )
+    return (
+        '<svg class="browser-icon" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">'
+        '<circle cx="24" cy="24" r="19" fill="none" stroke="#38bdf8" stroke-width="3"/>'
+        '<ellipse cx="24" cy="24" rx="9" ry="19" fill="none" stroke="#d4a853" stroke-width="2.5"/>'
+        '<line x1="5" y1="24" x2="43" y2="24" stroke="#38bdf8" stroke-width="2.5"/>'
+        "</svg>"
+    )
+
+
 def render_setup_html(
     status: dict[str, Any],
     *,
@@ -353,7 +400,7 @@ def render_setup_html(
     Follows the Roshi ecosystem single-window pattern:
     - Compact 3-row info strip (Portal / Security / Shared)
     - Re-auth alert banner when opened with `?reason=reauth&account=...`
-    - System browser selector (Chrome, Edge, Brave, Firefox, etc.) persisted locally
+    - Prominent, instant-feedback system browser card selector (Chrome, Edge, Brave, Firefox, etc.)
     - Zero-GCP Web Sign-In + Workspace OAuth 2.0 + live connected accounts
     - `Done` navigates directly to `/` in the same window (no failed `window.close()`).
     """
@@ -362,22 +409,55 @@ def render_setup_html(
     installed_browsers = detect_installed_browsers()
     pref_browser = get_preferred_browser(state_dir)
     effective_browser = resolve_browser_choice(None, state_dir=state_dir, require_chromium=False)
-    selected_browser_id = pref_browser or effective_browser.get("id") or "auto"
-    browser_options_html_parts: list[str] = []
+    selected_browser_id = pref_browser or effective_browser.get("id") or "chrome"
+    selected_browser_name = effective_browser.get("name") or "Google Chrome"
     for b in installed_browsers:
-        bid = html.escape(str(b["id"]))
-        bname = html.escape(str(b["name"]))
-        tag = "" if b.get("supports_web_session") else " (OAuth only)"
-        sel = " selected" if b["id"] == selected_browser_id else ""
-        browser_options_html_parts.append(f'<option value="{bid}"{sel}>{bname}{tag}</option>')
-    sys_sel = " selected" if selected_browser_id == "system" else ""
-    browser_options_html_parts.append(f'<option value="system"{sys_sel}>System Default Browser</option>')
-    browser_options_html = "\n            ".join(browser_options_html_parts)
+        if b["id"] == selected_browser_id:
+            selected_browser_name = str(b["name"])
+            break
+    if selected_browser_id == "system":
+        selected_browser_name = "System Default Browser"
+
+    browser_tiles_parts: list[str] = []
+    for idx, b in enumerate(installed_browsers):
+        bid = str(b["id"])
+        bid_esc = html.escape(bid)
+        bname_esc = html.escape(str(b["name"]))
+        is_sel = bid == selected_browser_id
+        checked_attr = " checked" if is_sel else ""
+        sel_cls = " selected" if is_sel else ""
+        cap_text = "Web Session &amp; OAuth" if b.get("supports_web_session") else "Workspace OAuth 2.0 only"
+        rec_tag = '<span class="tile-tag">Recommended</span>' if idx == 0 and bid == "chrome" else ""
+        browser_tiles_parts.append(
+            f'<label class="browser-tile{sel_cls}" for="setup-browser-{bid_esc}" data-browser-id="{bid_esc}">'
+            f'<input class="visually-hidden" type="radio" name="setup_browser" id="setup-browser-{bid_esc}" value="{bid_esc}"{checked_attr}>'
+            f'{_browser_icon_svg(bid)}'
+            f'<span class="tile-body">'
+            f'<span class="tile-title">{bname_esc}{rec_tag}</span>'
+            f'<span class="tile-sub">{cap_text}</span>'
+            f"</span>"
+            f'<span class="tile-check" aria-hidden="true">&#10003; Active</span>'
+            f"</label>"
+        )
+    sys_sel = selected_browser_id == "system"
+    browser_tiles_parts.append(
+        f'<label class="browser-tile{" selected" if sys_sel else ""}" for="setup-browser-system" data-browser-id="system">'
+        f'<input class="visually-hidden" type="radio" name="setup_browser" id="setup-browser-system" value="system"{" checked" if sys_sel else ""}>'
+        f'{_browser_icon_svg("system")}'
+        f'<span class="tile-body">'
+        f'<span class="tile-title">System Default</span>'
+        f'<span class="tile-sub">OS default browser</span>'
+        f"</span>"
+        f'<span class="tile-check" aria-hidden="true">&#10003; Active</span>'
+        f"</label>"
+    )
+    browser_tiles_html = "\n          ".join(browser_tiles_parts)
     initial_browsers_json = json.dumps(
         {
             "browsers": installed_browsers,
             "preferred_browser": pref_browser,
             "effective_browser": effective_browser,
+            "selected_id": selected_browser_id,
         },
         ensure_ascii=False,
     ).replace("</", "<\\/")
@@ -405,9 +485,10 @@ def render_setup_html(
     :root {{
       color-scheme: dark;
       --bg: #08101c;
-      --panel: rgba(14, 24, 40, 0.92);
+      --panel: rgba(14, 24, 40, 0.94);
       --line: rgba(56, 189, 248, 0.24);
       --gold: #d4a853;
+      --gold-bright: #f0c975;
       --cyan: #38bdf8;
       --text: #f3f6fb;
       --muted: #9eb1c8;
@@ -416,6 +497,17 @@ def render_setup_html(
       --danger: #f87171;
     }}
     * {{ box-sizing: border-box; }}
+    .visually-hidden {{
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }}
     body {{
       margin: 0;
       min-height: 100vh;
@@ -427,7 +519,7 @@ def render_setup_html(
         var(--bg);
       padding: 20px 16px 40px;
     }}
-    .wrap {{ max-width: 820px; margin: 0 auto; }}
+    .wrap {{ max-width: 860px; margin: 0 auto; }}
     .topbar {{
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 16px;
@@ -437,12 +529,22 @@ def render_setup_html(
     .brand h1 {{ margin: 0; font-size: 1.2rem; color: var(--gold); }}
     .brand small {{ display: block; color: var(--muted); font-size: 0.82rem; }}
     .btn {{
-      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
-      border-radius: 10px; border: 1px solid var(--line); background: rgba(56, 189, 248, 0.12);
-      color: var(--text); font-weight: 600; font-size: 0.88rem; cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px;
+      min-height: 44px; border-radius: 10px; border: 1px solid var(--line);
+      background: rgba(56, 189, 248, 0.12); color: var(--text);
+      font: inherit; font-weight: 600; font-size: 0.92rem; cursor: pointer; text-decoration: none;
+      transition: filter 0.12s ease, transform 0.12s ease, border-color 0.15s ease;
     }}
-    .btn-primary {{ background: linear-gradient(135deg, #0d9488, #0284c7); border-color: rgba(56,189,248,0.5); }}
-    .btn:hover {{ filter: brightness(1.12); }}
+    .btn-primary {{
+      background: linear-gradient(135deg, #0d9488, #0284c7);
+      border-color: rgba(56, 189, 248, 0.65);
+      box-shadow: 0 6px 20px rgba(2, 132, 199, 0.28);
+    }}
+    .btn:hover {{ filter: brightness(1.12); transform: translateY(-1px); }}
+    .btn:disabled {{ opacity: 0.55; cursor: not-allowed; transform: none; }}
+    .btn:focus-visible, input:focus-visible, select:focus-visible {{
+      outline: 2px solid var(--cyan); outline-offset: 2px;
+    }}
     .info-strip {{
       background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
       padding: 10px 14px; margin-bottom: 16px; display: grid; gap: 6px; font-size: 0.86rem;
@@ -456,24 +558,141 @@ def render_setup_html(
     }}
     .card {{
       background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
-      padding: 18px; margin-bottom: 16px;
+      padding: 20px; margin-bottom: 16px;
     }}
-    .card h2 {{ margin: 0 0 10px; font-size: 1.05rem; color: var(--cyan); }}
-    .form-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px; }}
-    label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; color: var(--muted); }}
-    input, select {{
-      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
-      background: rgba(6, 12, 22, 0.9); color: var(--text); font-size: 0.9rem;
+    .card h2 {{ margin: 0 0 14px; font-size: 1.08rem; color: var(--cyan); }}
+    fieldset.picker-section {{
+      border: 1px solid rgba(212, 168, 83, 0.34);
+      background: linear-gradient(160deg, rgba(212, 168, 83, 0.07), rgba(56, 189, 248, 0.05));
+      border-radius: 14px;
+      padding: 14px 16px 16px;
+      margin: 0 0 16px;
+    }}
+    fieldset.picker-section legend {{
+      padding: 0 8px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--gold-bright);
+    }}
+    .picker-lead {{
+      margin: 0 0 12px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }}
+    .browser-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 10px;
+    }}
+    .browser-tile {{
+      position: relative;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 14px;
+      min-height: 62px;
+      border-radius: 12px;
+      border: 2px solid rgba(148, 163, 184, 0.24);
+      background: rgba(6, 12, 22, 0.88);
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+    }}
+    .browser-tile:hover {{
+      border-color: rgba(56, 189, 248, 0.65);
+      background: rgba(14, 28, 48, 0.96);
+      transform: translateY(-1px);
+    }}
+    .browser-tile.selected,
+    .browser-tile:has(input:checked) {{
+      border-color: var(--gold-bright);
+      background: linear-gradient(135deg, rgba(212, 168, 83, 0.18), rgba(56, 189, 248, 0.12));
+      box-shadow: 0 0 0 1px rgba(240, 201, 117, 0.35), 0 8px 22px rgba(0, 0, 0, 0.35);
+    }}
+    .browser-tile:has(input:focus-visible) {{
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }}
+    .browser-icon {{ flex-shrink: 0; }}
+    .tile-body {{ display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }}
+    .tile-title {{
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      font-size: 0.94rem; font-weight: 700; color: var(--text);
+    }}
+    .tile-sub {{ font-size: 0.78rem; color: var(--muted); }}
+    .tile-tag {{
+      font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+      padding: 2px 6px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.18); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.35);
+    }}
+    .tile-check {{
+      display: none;
+      flex-shrink: 0;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(212, 168, 83, 0.24);
+      color: var(--gold-bright);
+      border: 1px solid rgba(240, 201, 117, 0.55);
+    }}
+    .browser-tile.selected .tile-check,
+    .browser-tile:has(input:checked) .tile-check {{
+      display: inline-flex;
+      align-items: center;
+    }}
+    fieldset.mode-section {{
+      border: none; padding: 0; margin: 0 0 14px;
+    }}
+    fieldset.mode-section legend {{
+      font-size: 0.82rem; font-weight: 600; color: var(--muted); margin-bottom: 8px; padding: 0;
+    }}
+    .mode-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;
+    }}
+    .mode-tile {{
+      display: flex; flex-direction: column; gap: 3px;
+      padding: 11px 14px; border-radius: 11px;
+      border: 1.5px solid rgba(56, 189, 248, 0.24);
+      background: rgba(6, 12, 22, 0.85);
+      cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease;
+    }}
+    .mode-tile:hover {{ border-color: rgba(56, 189, 248, 0.6); }}
+    .mode-tile.selected,
+    .mode-tile:has(input:checked) {{
+      border-color: var(--cyan);
+      background: rgba(56, 189, 248, 0.12);
+    }}
+    .mode-tile:has(input:focus-visible) {{ outline: 2px solid var(--cyan); outline-offset: 2px; }}
+    .mode-tile strong {{ font-size: 0.9rem; color: var(--text); }}
+    .mode-tile span {{ font-size: 0.78rem; color: var(--muted); }}
+    .form-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 14px;
+    }}
+    .field {{ display: flex; flex-direction: column; gap: 5px; }}
+    .field label {{ font-size: 0.82rem; font-weight: 600; color: var(--muted); }}
+    .field input {{
+      font: inherit; padding: 10px 12px; min-height: 44px; border-radius: 9px;
+      border: 1px solid var(--line); background: rgba(6, 12, 22, 0.92); color: var(--text); font-size: 0.92rem;
     }}
     .actions {{ display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }}
     .browser-hint {{
-      margin: -2px 0 12px; padding: 9px 12px; border-radius: 10px;
-      background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.22);
-      font-size: 0.82rem; color: var(--muted); line-height: 1.45;
+      margin: 0 0 14px; padding: 11px 14px; border-radius: 11px;
+      background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.32);
+      font-size: 0.86rem; color: #dbeafe; line-height: 1.5;
     }}
-    .browser-hint strong {{ color: var(--gold); }}
+    .browser-hint strong {{ color: var(--gold-bright); }}
+    .browser-hint .save-badge {{
+      display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+      font-size: 0.74rem; font-weight: 700;
+      background: rgba(52, 211, 153, 0.16); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.4);
+    }}
     .browser-hint.warn {{
-      background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.42); color: #fde68a;
+      background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: #fde68a;
     }}
     .mokugyo-overlay {{
       display: none; align-items: center; gap: 12px; margin-top: 12px;
@@ -535,34 +754,54 @@ def render_setup_html(
     {reauth_banner}
 
     <section class="card">
-      <h2>Connect or Re-Authenticate a Google Chat Account</h2>
-      <div class="form-grid">
-        <label>Account Alias
-          <input id="setup-alias" type="text" value="{acct_esc}" placeholder="e.g. personal or work">
-        </label>
-        <label>Connection Mode
-          <select id="setup-mode">
-            <option value="web" selected>Zero-GCP Web Session (Gmail &amp; Workspace)</option>
-            <option value="oauth">Workspace OAuth 2.0 (REST API v1)</option>
-          </select>
-        </label>
-        <label>Sign-In Browser
-          <select id="setup-browser">
-            {browser_options_html}
-          </select>
-        </label>
-        <label>Label (optional)
-          <input id="setup-label" type="text" placeholder="e.g. personal, work">
-        </label>
-        <label>Web authuser index
-          <input id="setup-authuser" type="number" min="0" value="0">
-        </label>
-      </div>
-      <div class="browser-hint" id="setup-browser-hint"></div>
-      <div class="actions">
-        <button class="btn btn-primary" id="connect-btn" type="button">Sign In &amp; Connect Account</button>
-        <a class="btn" href="/">Back to Dashboard</a>
-      </div>
+      <h2 id="setup-form-heading">Connect or Re-Authenticate a Google Chat Account</h2>
+      <form id="setup-connect-form" action="/api/v1/accounts/connect" method="POST" aria-labelledby="setup-form-heading">
+        <fieldset class="picker-section" id="setup-browser">
+          <legend>1. Choose Sign-In Browser</legend>
+          <p class="picker-lead">Pick the installed browser where your Google accounts, saved passwords, or passkeys live.</p>
+          <div class="browser-grid" id="setup-browser-grid">
+            {browser_tiles_html}
+          </div>
+        </fieldset>
+
+        <fieldset class="mode-section" id="setup-mode">
+          <legend>2. Connection Mode</legend>
+          <div class="mode-grid">
+            <label class="mode-tile selected" for="setup-mode-web" data-mode="web">
+              <input class="visually-hidden" type="radio" name="setup_mode" id="setup-mode-web" value="web" checked>
+              <strong>Zero-GCP Web Session (Recommended)</strong>
+              <span>Works for both personal @gmail.com &amp; Workspace &middot; zero GCP setup</span>
+            </label>
+            <label class="mode-tile" for="setup-mode-oauth" data-mode="oauth">
+              <input class="visually-hidden" type="radio" name="setup_mode" id="setup-mode-oauth" value="oauth">
+              <strong>Workspace OAuth 2.0 (REST API v1)</strong>
+              <span>Opens directly in your live browser session &middot; requires GCP OAuth client</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="setup-alias">Account Alias</label>
+            <input id="setup-alias" name="alias" type="text" value="{acct_esc}" placeholder="e.g. personal or work" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="setup-label">Label (optional)</label>
+            <input id="setup-label" name="label" type="text" placeholder="e.g. personal, work" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field" id="setup-authuser-field">
+            <label for="setup-authuser">Web authuser index</label>
+            <input id="setup-authuser" name="authuser" type="number" min="0" value="0" inputmode="numeric">
+          </div>
+        </div>
+
+        <div class="browser-hint" id="setup-browser-hint" role="status" aria-live="polite"></div>
+
+        <div class="actions">
+          <button class="btn btn-primary" id="connect-btn" type="submit">Sign In with {html.escape(selected_browser_name)}</button>
+          <a class="btn" href="/">Back to Dashboard</a>
+        </div>
+      </form>
       <div class="mokugyo-overlay" id="setup-loader" role="status" aria-live="polite">
         <div class="mokugyo-stage">
           <span class="mokugyo-ripple"></span>
@@ -571,7 +810,7 @@ def render_setup_html(
         </div>
         <div id="setup-loader-text">Waiting for Google Chat sign-in…</div>
       </div>
-      <div class="status-msg" id="setup-status"></div>
+      <div class="status-msg" id="setup-status" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card">
@@ -582,55 +821,97 @@ def render_setup_html(
   <script>
     let browserInfo = {initial_browsers_json};
     let setupPollTimer = null;
+    let saveReqSeq = 0;
+
+    function getSelectedBrowserId() {{
+      const checked = document.querySelector('input[name="setup_browser"]:checked');
+      return checked ? checked.value : ((browserInfo && browserInfo.selected_id) || "chrome");
+    }}
+
+    function getSelectedMode() {{
+      const checked = document.querySelector('input[name="setup_mode"]:checked');
+      return checked ? checked.value : "web";
+    }}
 
     function getSelectedBrowserObj() {{
-      const sel = document.getElementById("setup-browser");
-      const val = sel ? sel.value : "";
+      const val = getSelectedBrowserId();
       const list = (browserInfo && browserInfo.browsers) || [];
       return list.find(b => b.id === val) || null;
     }}
 
-    function updateBrowserHint(savedMsg) {{
+    function syncTileSelectionClasses() {{
+      const curBrowser = getSelectedBrowserId();
+      document.querySelectorAll("#setup-browser-grid .browser-tile").forEach(tile => {{
+        tile.classList.toggle("selected", tile.dataset.browserId === curBrowser);
+      }});
+      const curMode = getSelectedMode();
+      document.querySelectorAll("#setup-mode .mode-tile").forEach(tile => {{
+        tile.classList.toggle("selected", tile.dataset.mode === curMode);
+      }});
+      const authuserField = document.getElementById("setup-authuser-field");
+      if (authuserField) authuserField.style.display = curMode === "web" ? "" : "none";
+    }}
+
+    function updateBrowserHint(saveState) {{
+      syncTileSelectionClasses();
       const hint = document.getElementById("setup-browser-hint");
-      const mode = document.getElementById("setup-mode").value;
-      const selVal = document.getElementById("setup-browser").value;
+      const btn = document.getElementById("connect-btn");
+      const mode = getSelectedMode();
+      const selVal = getSelectedBrowserId();
       const bObj = getSelectedBrowserObj();
       const label = bObj ? bObj.name : (selVal === "system" ? "System Default Browser" : selVal);
-      const savedNote = savedMsg ? ` &middot; <strong>${{savedMsg}}</strong>` : "";
+      const badgeHtml = saveState === "saved"
+        ? ' <span class="save-badge">&#10003; Saved default</span>'
+        : (saveState === "saving" ? ' <span class="save-badge">Saving…</span>' : "");
+
+      if (btn && !btn.disabled) {{
+        btn.textContent = mode === "oauth"
+          ? ("Sign In via OAuth in " + label)
+          : ("Sign In with " + label);
+      }}
 
       if (mode === "web" && bObj && !bObj.supports_web_session) {{
         hint.className = "browser-hint warn";
-        hint.innerHTML = `<strong>${{label}}</strong> works for Workspace OAuth 2.0, while Zero-GCP Web Session requires a Chromium browser (such as Google Chrome, Brave, or Edge). Switch Connection Mode to Workspace OAuth 2.0 or pick a Chromium browser above.${{savedNote}}`;
+        hint.innerHTML = `<strong>${{label}}</strong> works for Workspace OAuth 2.0, while Zero-GCP Web Session requires a Chromium browser (such as Google Chrome, Brave, or Edge). Switch Connection Mode to Workspace OAuth 2.0 or pick a Chromium browser above.${{badgeHtml}}`;
         return;
       }}
       hint.className = "browser-hint";
       if (mode === "oauth") {{
-        hint.innerHTML = `Opens Google OAuth directly inside your live <strong>${{label}}</strong> browser (using your existing Google accounts, saved passwords &amp; passkeys).${{savedNote}}`;
+        hint.innerHTML = `Will open Google OAuth directly inside your live <strong>${{label}}</strong> window (with your existing Google accounts, saved passwords &amp; passkeys).${{badgeHtml}}`;
       }} else {{
-        hint.innerHTML = `Launches <strong>${{label}}</strong> with an isolated per-account profile so multiple Google Chat accounts stay signed in simultaneously with silent headless refresh.${{savedNote}}`;
+        hint.innerHTML = `Will launch <strong>${{label}}</strong> with an isolated per-account profile so multiple Google Chat accounts stay signed in simultaneously with silent headless refresh.${{badgeHtml}}`;
       }}
     }}
 
     async function savePreferredBrowser(browserId) {{
+      const seq = ++saveReqSeq;
+      updateBrowserHint("saving");
       try {{
         const res = await fetch("/api/v1/auth/browser", {{
           method: "POST",
           headers: {{"Content-Type": "application/json"}},
           body: JSON.stringify({{ browser: browserId }}),
         }});
-        if (res.ok) {{
+        if (res.ok && seq === saveReqSeq) {{
           browserInfo = await res.json();
-          updateBrowserHint("Saved as default sign-in browser");
+          updateBrowserHint("saved");
         }}
       }} catch (_err) {{
-        updateBrowserHint();
+        if (seq === saveReqSeq) updateBrowserHint("");
       }}
     }}
 
-    document.getElementById("setup-browser").addEventListener("change", (ev) => {{
-      savePreferredBrowser(ev.target.value);
+    document.querySelectorAll('input[name="setup_browser"]').forEach(radio => {{
+      const onPick = () => savePreferredBrowser(radio.value);
+      radio.addEventListener("input", onPick);
+      radio.addEventListener("change", onPick);
     }});
-    document.getElementById("setup-mode").addEventListener("change", () => updateBrowserHint());
+
+    document.querySelectorAll('input[name="setup_mode"]').forEach(radio => {{
+      const onMode = () => updateBrowserHint("");
+      radio.addEventListener("input", onMode);
+      radio.addEventListener("change", onMode);
+    }});
 
     function setSetupPolling(active) {{
       if (active && !setupPollTimer) {{
@@ -639,6 +920,15 @@ def render_setup_html(
         clearInterval(setupPollTimer);
         setupPollTimer = null;
       }}
+    }}
+
+    function esc(s) {{
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }}
 
     async function loadAccounts() {{
@@ -660,6 +950,7 @@ def render_setup_html(
         }} else {{
           loader.classList.remove("active");
           btn.disabled = false;
+          updateBrowserHint("");
           setSetupPolling(false);
           if (job && job.status === "completed") {{
             st.className = "status-msg ok";
@@ -670,18 +961,18 @@ def render_setup_html(
           }}
         }}
         if (!accts.length) {{
-          box.innerHTML = '<div style="color:#9eb1c8;font-size:0.88rem;">No accounts connected yet. Use the form above to sign in.</div>';
+          box.innerHTML = '<div style="color:#9eb1c8;font-size:0.88rem;">No accounts connected yet. Pick your browser above and click Sign In.</div>';
           return;
         }}
         box.innerHTML = accts.map(a => `
           <div class="acct-item">
             <div class="acct-meta">
-              <strong>${{a.alias}}</strong> ${{a.is_default ? '&#9733; default' : ''}} (${{a.mode}}${{a.browser ? ' &middot; ' + a.browser : ''}})
-              <small>${{a.email || 'no email detected'}} &middot; verified: ${{a.last_verified_at || 'never'}}</small>
+              <strong>${{esc(a.alias)}}</strong> ${{a.is_default ? '&#9733; default' : ''}} (${{esc(a.mode)}}${{a.browser ? ' &middot; ' + esc(a.browser) : ''}})
+              <small>${{esc(a.email || 'no email detected')}} &middot; verified: ${{esc(a.last_verified_at || 'never')}}</small>
             </div>
             <div class="actions">
-              ${{a.mode === 'web' ? `<button class="btn" onclick="refreshAcct('${{a.alias}}')">Silent Refresh</button>` : ''}}
-              <button class="btn" onclick="setDefaultAcct('${{a.alias}}')">Set Default</button>
+              ${{a.mode === 'web' ? `<button class="btn" type="button" data-setup-act="refresh" data-alias="${{esc(a.alias)}}">Silent Refresh</button>` : ''}}
+              <button class="btn" type="button" data-setup-act="set_default" data-alias="${{esc(a.alias)}}">Set Default</button>
             </div>
           </div>
         `).join("");
@@ -690,13 +981,44 @@ def render_setup_html(
       }}
     }}
 
-    document.getElementById("connect-btn").addEventListener("click", async () => {{
+    document.getElementById("setup-accounts").addEventListener("click", async (ev) => {{
+      const btn = ev.target.closest("button[data-setup-act]");
+      if (!btn) return;
+      const act = btn.dataset.setupAct;
+      const alias = btn.dataset.alias;
+      if (!alias) return;
+      if (act === "refresh") {{
+        const st = document.getElementById("setup-status");
+        st.className = "status-msg";
+        st.textContent = "Running silent headless refresh for " + alias + "...";
+        const res = await fetch("/api/v1/accounts/refresh", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{ account: alias }}),
+        }});
+        const data = await res.json();
+        st.textContent = data.error ? ("Error: " + data.error) : ("Refresh started for " + alias + ".");
+        setSetupPolling(true);
+        setTimeout(loadAccounts, 1200);
+      }} else if (act === "set_default") {{
+        await fetch("/api/v1/accounts/action", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{ action: "set_default", account: alias }}),
+        }});
+        loadAccounts();
+      }}
+    }});
+
+    document.getElementById("setup-connect-form").addEventListener("submit", async (ev) => {{
+      ev.preventDefault();
       const st = document.getElementById("setup-status");
       const loader = document.getElementById("setup-loader");
       const loaderText = document.getElementById("setup-loader-text");
-      const browserId = document.getElementById("setup-browser").value;
+      const browserId = getSelectedBrowserId();
+      const mode = getSelectedMode();
       const bObj = getSelectedBrowserObj();
-      const bLabel = bObj ? bObj.name : browserId;
+      const bLabel = bObj ? bObj.name : (browserId === "system" ? "System Default Browser" : browserId);
       st.className = "status-msg";
       st.textContent = "";
       loaderText.textContent = "Opening sign-in flow in " + bLabel + "…";
@@ -707,7 +1029,7 @@ def render_setup_html(
           headers: {{"Content-Type": "application/json"}},
           body: JSON.stringify({{
             alias: document.getElementById("setup-alias").value.trim(),
-            mode: document.getElementById("setup-mode").value,
+            mode: mode,
             browser: browserId,
             label: document.getElementById("setup-label").value.trim(),
             authuser: parseInt(document.getElementById("setup-authuser").value || "0", 10),
@@ -730,31 +1052,7 @@ def render_setup_html(
       }}
     }});
 
-    async function refreshAcct(alias) {{
-      const st = document.getElementById("setup-status");
-      st.className = "status-msg";
-      st.textContent = "Running silent headless refresh for " + alias + "...";
-      const res = await fetch("/api/v1/accounts/refresh", {{
-        method: "POST",
-        headers: {{"Content-Type": "application/json"}},
-        body: JSON.stringify({{ account: alias }}),
-      }});
-      const data = await res.json();
-      st.textContent = data.error ? ("Error: " + data.error) : ("Refresh started for " + alias + ".");
-      setSetupPolling(true);
-      setTimeout(loadAccounts, 1200);
-    }}
-
-    async function setDefaultAcct(alias) {{
-      await fetch("/api/v1/accounts/action", {{
-        method: "POST",
-        headers: {{"Content-Type": "application/json"}},
-        body: JSON.stringify({{ action: "set_default", account: alias }}),
-      }});
-      loadAccounts();
-    }}
-
-    updateBrowserHint();
+    updateBrowserHint("");
     loadAccounts();
   </script>
 </body>
@@ -1067,6 +1365,43 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       padding: 9px 11px; font-size: 0.9rem; font-family: var(--sans);
     }}
     .form-field input:focus, .form-field select:focus {{ outline: none; border-color: var(--cyan); }}
+    .visually-hidden {{
+      position: absolute; clip-path: inset(50%); overflow: hidden;
+      width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap;
+    }}
+    .modal-browser-picker {{
+      border: 1px solid rgba(212, 168, 83, 0.34);
+      background: linear-gradient(155deg, rgba(212, 168, 83, 0.08), rgba(56, 189, 248, 0.05));
+      border-radius: 12px; padding: 10px 12px 12px; margin: 0 0 12px;
+    }}
+    .modal-browser-picker legend {{
+      padding: 0 6px; font-size: 0.76rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--gold-bright);
+    }}
+    .modal-browser-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 8px;
+    }}
+    .modal-browser-tile {{
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 11px; border-radius: 10px;
+      border: 2px solid rgba(148, 163, 184, 0.24);
+      background: #08101c; cursor: pointer; font-size: 0.86rem; font-weight: 600; color: var(--text);
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }}
+    .modal-browser-tile:hover {{ border-color: rgba(56, 189, 248, 0.6); }}
+    .modal-browser-tile.selected,
+    .modal-browser-tile:has(input:checked) {{
+      border-color: var(--gold-bright);
+      background: rgba(212, 168, 83, 0.16);
+    }}
+    .modal-browser-tile:has(input:focus-visible) {{ outline: 2px solid var(--cyan); outline-offset: 2px; }}
+    .modal-browser-badge {{
+      display: none; font-size: 0.7rem; font-weight: 700; color: var(--gold-bright);
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }}
+    .modal-browser-tile.selected .modal-browser-badge,
+    .modal-browser-tile:has(input:checked) .modal-browser-badge {{ display: inline; }}
+    .modal-browser-note {{ font-size: 0.78rem; color: var(--muted); margin-top: 8px; }}
     .form-check {{ display: flex; align-items: center; gap: 8px; font-size: 0.88rem; color: var(--text); margin: 4px 0 12px; }}
     .modal-status-msg {{ font-size: 0.84rem; color: var(--muted); margin-top: 8px; }}
     .modal-status-msg.err {{ color: var(--red); }}
@@ -1209,6 +1544,19 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         <strong>Zero-GCP Web Session (Recommended)</strong> — Works for both <strong>personal @gmail.com</strong> and <strong>Google Workspace</strong> accounts with zero Google Cloud Console setup. Each account gets its own isolated persistent Chrome/Edge profile so multiple Google accounts stay signed in simultaneously with zero manual switching and automatic silent headless refresh.
       </div>
       <form id="connect-account-form">
+        <fieldset class="modal-browser-picker" id="connect-browser">
+          <legend>Sign-In Browser</legend>
+          <div class="modal-browser-grid" id="connect-browser-grid">
+            <label class="modal-browser-tile selected">
+              <input class="visually-hidden" type="radio" name="connect_browser" value="chrome" checked />
+              <span>Google Chrome</span>
+              <span class="modal-browser-badge">&#10003; Active</span>
+            </label>
+          </div>
+          <div class="modal-browser-note" id="connect-browser-note" role="status" aria-live="polite">
+            Launching isolated profile in your chosen browser.
+          </div>
+        </fieldset>
         <div class="form-grid">
           <div class="form-field">
             <label for="connect-alias">Account Alias</label>
@@ -1219,17 +1567,9 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             <input id="connect-label" type="text" placeholder="e.g. personal, sangha" autocomplete="off" />
           </div>
         </div>
-        <div class="form-grid">
-          <div class="form-field">
-            <label for="connect-browser">Sign-In Browser</label>
-            <select id="connect-browser">
-              <option value="auto">Auto-detect (Chrome preferred)</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label for="connect-authuser">Google authuser index</label>
-            <input id="connect-authuser" type="number" min="0" max="20" value="0" />
-          </div>
+        <div class="form-field">
+          <label for="connect-authuser">Google authuser index (leave 0 for isolated profile)</label>
+          <input id="connect-authuser" type="number" min="0" max="20" value="0" />
         </div>
         <label class="form-check">
           <input id="connect-make-default" type="checkbox" />
@@ -1424,21 +1764,54 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }}
     }}
 
+    let modalBrowsers = [];
+
+    function getModalSelectedBrowser() {{
+      const checked = document.querySelector('input[name="connect_browser"]:checked');
+      const id = checked ? checked.value : "chrome";
+      const found = modalBrowsers.find((b) => b.id === id);
+      return {{ id: id, name: found ? found.name : (id === "msedge" ? "Microsoft Edge" : "Google Chrome") }};
+    }}
+
+    function syncModalBrowserUI(saveMsg) {{
+      const chosen = getModalSelectedBrowser();
+      document.querySelectorAll("#connect-browser-grid .modal-browser-tile").forEach((tile) => {{
+        tile.classList.toggle("selected", tile.dataset.browserId === chosen.id);
+      }});
+      const note = document.getElementById("connect-browser-note");
+      if (note) {{
+        note.textContent = "Will open Google Chat sign-in in " + chosen.name + (saveMsg ? (" · " + saveMsg) : "") + ".";
+      }}
+      const btn = document.getElementById("btn-submit-connect");
+      if (btn && !btn.disabled) {{
+        btn.textContent = "Launch Sign-In in " + chosen.name;
+      }}
+    }}
+
     async function loadBrowserOptions() {{
-      const sel = document.getElementById("connect-browser");
-      if (!sel) return;
+      const grid = document.getElementById("connect-browser-grid");
+      if (!grid) return;
       try {{
         const res = await fetch("/api/v1/auth/browsers", {{ headers: authHeaders() }});
         if (!res.ok) return;
         const data = await res.json();
         const browsers = (data.browsers || []).filter((b) => b.supports_web_session);
-        const pref = data.preferred_browser || (data.effective_browser && data.effective_browser.id) || "";
+        modalBrowsers = browsers;
+        const pref = data.preferred_browser || (data.effective_browser && data.effective_browser.id) || (browsers[0] && browsers[0].id) || "chrome";
         if (!browsers.length) return;
-        sel.innerHTML = browsers.map((b) =>
-          '<option value="' + esc(b.id) + '"' + (b.id === pref ? ' selected' : '') + '>' + esc(b.name) + '</option>'
-        ).join("");
+        grid.innerHTML = browsers.map((b) => {{
+          const sel = b.id === pref;
+          return (
+            '<label class="modal-browser-tile' + (sel ? ' selected' : '') + '" data-browser-id="' + esc(b.id) + '">' +
+            '<input class="visually-hidden" type="radio" name="connect_browser" value="' + esc(b.id) + '"' + (sel ? ' checked' : '') + ' />' +
+            '<span>' + esc(b.name) + '</span>' +
+            '<span class="modal-browser-badge">&#10003; Active</span>' +
+            '</label>'
+          );
+        }}).join("");
+        syncModalBrowserUI("");
       }} catch (_err) {{
-        // Keep fallback option
+        // Keep fallback tile
       }}
     }}
 
@@ -1661,27 +2034,29 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       if (ev.target && ev.target.id === "connect-account-modal") closeConnectModal();
     }});
 
-    document.getElementById("connect-browser").addEventListener("change", async (ev) => {{
-      const val = ev.target.value;
-      if (!val || val === "auto") return;
+    document.getElementById("connect-browser-grid").addEventListener("change", async (ev) => {{
+      const radio = ev.target.closest('input[name="connect_browser"]');
+      if (!radio) return;
+      syncModalBrowserUI("Saving default…");
       try {{
-        await fetch("/api/v1/auth/browser", {{
+        const res = await fetch("/api/v1/auth/browser", {{
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({{ browser: val }}),
+          body: JSON.stringify({{ browser: radio.value }}),
         }});
-      }} catch (_err) {{}}
+        syncModalBrowserUI(res.ok ? "Saved as default" : "");
+      }} catch (_err) {{
+        syncModalBrowserUI("");
+      }}
     }});
 
     document.getElementById("connect-account-form").addEventListener("submit", async (ev) => {{
       ev.preventDefault();
       const alias = document.getElementById("connect-alias").value.trim();
       const label = document.getElementById("connect-label").value.trim();
-      const browserSel = document.getElementById("connect-browser");
-      const browser = browserSel ? browserSel.value : "auto";
-      const browserLabel = (browserSel && browserSel.options[browserSel.selectedIndex])
-        ? browserSel.options[browserSel.selectedIndex].text
-        : "your browser";
+      const chosenBrowser = getModalSelectedBrowser();
+      const browser = chosenBrowser.id;
+      const browserLabel = chosenBrowser.name;
       const authuser = parseInt(document.getElementById("connect-authuser").value || "0", 10) || 0;
       const makeDefault = document.getElementById("connect-make-default").checked;
       const modalStatus = document.getElementById("modal-connect-status");

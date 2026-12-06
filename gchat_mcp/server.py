@@ -23,6 +23,7 @@ from mcp.types import ToolAnnotations
 from . import __version__
 from .auth import (
     AccountStore,
+    auth_security_summary,
     browser_login_web_session,
     connect_service_account,
     detect_system_browser_channel,
@@ -101,6 +102,7 @@ def chat_doctor() -> dict[str, Any]:
         "playwright_installed": playwright_ok,
         "gcloud_installed": bool(shutil.which("gcloud")),
         "has_shared_oauth_client": store.shared_oauth_client_file.exists(),
+        "auth_security": auth_security_summary(),
         "default_account": store.get_default_alias(),
         "accounts": [a.safe_dict() for a in store.list_accounts()],
         "env_sources": get_env_sources_summary(),
@@ -1486,6 +1488,42 @@ def open_dashboard(
         port: Optional port override for the Sanctuary Dashboard server (default 8788).
     """
     return open_dashboard_window(prefer_installed=prefer_installed, port=port)
+
+
+@mcp.tool(
+    title="Open Account Access Setup Window",
+    description=(
+        "Start Roshi's Google Chat Sanctuary Dashboard if needed and open the single-window "
+        "Account Access Setup flow (https://roshi.chat.local/setup) in the user's real desktop "
+        "for Zero-GCP Web Sign-In or Workspace OAuth 2.0 setup."
+    ),
+    annotations=ToolAnnotations(
+        title="Open Account Access Setup Window",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+def open_account_setup(
+    account: str | None = None,
+    reason: str = "",
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Launch the single-window Account Access Setup UI at /setup on the user's desktop."""
+    import urllib.parse
+
+    qs: dict[str, str] = {}
+    if reason:
+        qs["reason"] = reason.strip()
+    if account:
+        qs["account"] = account.strip()
+    start_path = "/setup" + (f"?{urllib.parse.urlencode(qs)}" if qs else "")
+    return open_dashboard_window(
+        start_path=start_path,
+        prefer_installed=False,
+        port=port,
+    )
 
 
 # Roshi / TWiN ecosystem auto-registration (non-blocking; no-op if roshi-server-manager-mcp not installed)

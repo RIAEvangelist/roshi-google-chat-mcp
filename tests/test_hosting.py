@@ -739,3 +739,47 @@ def test_silent_headless_refresh_helper_and_client_auto_retry(tmp_path: Path) ->
 
     # Valid URL + SAPISID cookie passes cleanly
     client._ensure_web_session_authenticated(fake_ctx_ok_cookies, fake_page_chat, web_prof)
+
+
+def test_single_window_setup_route_and_auth_status(tmp_path: Path) -> None:
+    mgr = hosting.HostingManager(state_dir=tmp_path)
+    try:
+        st = mgr.start(port=0)
+        port = st["port"]
+
+        # GET /setup renders single-window Account Access Setup with compact 3-row info strip
+        # and navigates back to `/` in the same window (never window.close or target="_blank")
+        code, body, _ = _http_call(port, "/setup?reason=reauth&account=work")
+        assert code == 200
+        assert "Account Access Setup" in body
+        assert "Re-authentication required" in body
+        assert "work" in body
+        assert 'href="/"' in body
+        assert "window.close(" not in body
+        assert 'target="_blank"' not in body
+
+        # GET /api/v1/auth/status reports crypto backend and on-demand reachability-gated mode
+        code2, body2, _ = _http_call(port, "/api/v1/auth/status")
+        assert code2 == 200
+        data = json.loads(body2)
+        assert data["setup_url"] == "https://roshi.chat.local/setup"
+        assert data["heartbeat_mode"] == "on_demand_reachability_gated"
+        assert "crypto_backend" in data
+
+        # POST /api/v1/setup/launch delegates cleanly on loopback
+        with mock.patch(
+            "gchat_mcp.hosting.open_dashboard_window",
+            return_value={"status": "launched", "start_path": "/setup?reason=reauth&account=work"},
+        ) as mock_open:
+            code3, body3, _ = _http_call(
+                port,
+                "/api/v1/setup/launch",
+                method="POST",
+                payload={"reason": "reauth", "account": "work"},
+            )
+            assert code3 == 200
+            assert json.loads(body3)["status"] == "launched"
+            mock_open.assert_called_once()
+            assert mock_open.call_args.kwargs["start_path"] == "/setup?reason=reauth&account=work"
+    finally:
+        mgr.stop()

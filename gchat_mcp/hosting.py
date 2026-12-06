@@ -37,9 +37,11 @@ from typing import Any, Callable, Mapping
 from . import __version__
 from .auth import (
     AccountStore,
+    auth_security_summary,
     browser_login_web_session,
     get_valid_bearer_token,
     oauth_login_loopback,
+    probe_google_chat_reachability,
     refresh_web_session,
     slugify_account,
 )
@@ -333,6 +335,248 @@ def _sanitize_job_error(exc: Exception) -> str:
 class _SanctuaryHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+
+def render_setup_html(
+    status: dict[str, Any],
+    *,
+    reason: str = "",
+    account: str = "",
+) -> str:
+    """Render the single-window Account Access Setup page (/setup).
+
+    Follows the Roshi ecosystem single-window pattern:
+    - Compact 3-row info strip (Portal / Security / Shared)
+    - Re-auth alert banner when opened with `?reason=reauth&account=...`
+    - Zero-GCP Web Sign-In + Workspace OAuth 2.0 + live connected accounts
+    - `Done` navigates directly to `/` in the same window (no failed `window.close()`).
+    """
+    sec = auth_security_summary()
+    crypto_label = html.escape(str(sec.get("crypto_backend", "Local encrypted vault")))
+    reason_clean = reason.strip().lower()
+    acct_esc = html.escape(account.strip())
+    reauth_banner = ""
+    if reason_clean == "reauth":
+        target_label = f" for <strong>{acct_esc}</strong>" if acct_esc else ""
+        reauth_banner = (
+            f'<div class="reauth-banner" role="alert">'
+            f"<strong>Re-authentication required{target_label}</strong> &mdash; "
+            f"Google Chat is online, and the saved session or OAuth token needs a fresh sign-in."
+            f"</div>"
+        )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account Access Setup &mdash; {html.escape(SERVICE_NAME)}</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <style>
+    :root {{
+      color-scheme: dark;
+      --bg: #08101c;
+      --panel: rgba(14, 24, 40, 0.92);
+      --line: rgba(56, 189, 248, 0.24);
+      --gold: #d4a853;
+      --cyan: #38bdf8;
+      --text: #f3f6fb;
+      --muted: #9eb1c8;
+      --ok: #34d399;
+      --warn: #f59e0b;
+      --danger: #f87171;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, 0.14), transparent 32rem),
+        radial-gradient(circle at 88% 12%, rgba(212, 168, 83, 0.14), transparent 30rem),
+        var(--bg);
+      padding: 20px 16px 40px;
+    }}
+    .wrap {{ max-width: 820px; margin: 0 auto; }}
+    .topbar {{
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 16px;
+    }}
+    .brand {{ display: flex; align-items: center; gap: 12px; }}
+    .brand img {{ width: 42px; height: 42px; border-radius: 10px; }}
+    .brand h1 {{ margin: 0; font-size: 1.2rem; color: var(--gold); }}
+    .brand small {{ display: block; color: var(--muted); font-size: 0.82rem; }}
+    .btn {{
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px;
+      border-radius: 10px; border: 1px solid var(--line); background: rgba(56, 189, 248, 0.12);
+      color: var(--text); font-weight: 600; font-size: 0.88rem; cursor: pointer; text-decoration: none;
+    }}
+    .btn-primary {{ background: linear-gradient(135deg, #0d9488, #0284c7); border-color: rgba(56,189,248,0.5); }}
+    .btn:hover {{ filter: brightness(1.12); }}
+    .info-strip {{
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 10px 14px; margin-bottom: 16px; display: grid; gap: 6px; font-size: 0.86rem;
+    }}
+    .info-row {{ display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }}
+    .info-key {{ min-width: 74px; font-weight: 700; color: var(--gold); text-transform: uppercase; font-size: 0.74rem; letter-spacing: 0.06em; }}
+    .info-val {{ color: var(--muted); }}
+    .reauth-banner {{
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.9rem;
+    }}
+    .card {{
+      background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+      padding: 18px; margin-bottom: 16px;
+    }}
+    .card h2 {{ margin: 0 0 10px; font-size: 1.05rem; color: var(--cyan); }}
+    .form-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px; }}
+    label {{ display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; color: var(--muted); }}
+    input, select {{
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+      background: rgba(6, 12, 22, 0.9); color: var(--text); font-size: 0.9rem;
+    }}
+    .actions {{ display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }}
+    .status-msg {{ margin-top: 10px; font-size: 0.88rem; color: var(--cyan); min-height: 1.2em; }}
+    .acct-list {{ display: grid; gap: 8px; }}
+    .acct-item {{
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: 10px; background: rgba(6, 12, 22, 0.75); border: 1px solid rgba(56,189,248,0.16);
+    }}
+    .acct-meta {{ font-size: 0.86rem; }}
+    .acct-meta strong {{ color: var(--text); }}
+    .acct-meta small {{ color: var(--muted); display: block; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/assets/logo.png" alt="Roshi's Google Chat MCP">
+        <div>
+          <h1>Account Access Setup</h1>
+          <small>{html.escape(SERVICE_NAME)} &middot; Single-Window Native Auth</small>
+        </div>
+      </div>
+      <a class="btn btn-primary" id="done-btn" href="/">Done &rarr; Dashboard</a>
+    </header>
+
+    <section class="info-strip" aria-label="Setup overview">
+      <div class="info-row"><span class="info-key">Portal</span><span class="info-val">Google Chat (<code>chat.google.com</code> zero-GCP Web Session &amp; Workspace REST API v1 OAuth)</span></div>
+      <div class="info-row"><span class="info-key">Security</span><span class="info-val">Local encrypted vault: <code>{crypto_label}</code> &middot; on-demand reachability-gated re-auth</span></div>
+      <div class="info-row"><span class="info-key">Shared</span><span class="info-val">Works identically across Antigravity, Hermes, Codex, Claude Code, VS Code, and CLI</span></div>
+    </section>
+
+    {reauth_banner}
+
+    <section class="card">
+      <h2>Connect or Re-Authenticate a Google Chat Account</h2>
+      <div class="form-grid">
+        <label>Account Alias
+          <input id="setup-alias" type="text" value="{acct_esc}" placeholder="e.g. personal or work">
+        </label>
+        <label>Connection Mode
+          <select id="setup-mode">
+            <option value="web" selected>Zero-GCP Web Session (Gmail &amp; Workspace)</option>
+            <option value="oauth">Workspace OAuth 2.0 (REST API v1)</option>
+          </select>
+        </label>
+        <label>Label (optional)
+          <input id="setup-label" type="text" placeholder="e.g. personal, work">
+        </label>
+        <label>Web authuser index
+          <input id="setup-authuser" type="number" min="0" value="0">
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="connect-btn" type="button">Sign In &amp; Connect Account</button>
+        <a class="btn" href="/">Back to Dashboard</a>
+      </div>
+      <div class="status-msg" id="setup-status"></div>
+    </section>
+
+    <section class="card">
+      <h2>Connected Accounts</h2>
+      <div class="acct-list" id="setup-accounts">Loading accounts...</div>
+    </section>
+  </div>
+  <script>
+    async function loadAccounts() {{
+      const box = document.getElementById("setup-accounts");
+      try {{
+        const res = await fetch("/api/v1/accounts");
+        const data = await res.json();
+        const accts = data.accounts || [];
+        if (!accts.length) {{
+          box.innerHTML = '<div style="color:#9eb1c8;font-size:0.88rem;">No accounts connected yet. Use the form above to sign in.</div>';
+          return;
+        }}
+        box.innerHTML = accts.map(a => `
+          <div class="acct-item">
+            <div class="acct-meta">
+              <strong>${{a.alias}}</strong> ${{a.is_default ? '&#9733; default' : ''}} (${{a.mode}})
+              <small>${{a.email || 'no email detected'}} &middot; verified: ${{a.last_verified_at || 'never'}}</small>
+            </div>
+            <div class="actions">
+              ${{a.mode === 'web' ? `<button class="btn" onclick="refreshAcct('${{a.alias}}')">Silent Refresh</button>` : ''}}
+              <button class="btn" onclick="setDefaultAcct('${{a.alias}}')">Set Default</button>
+            </div>
+          </div>
+        `).join("");
+      }} catch (err) {{
+        box.textContent = "Failed to load accounts: " + err;
+      }}
+    }}
+
+    document.getElementById("connect-btn").addEventListener("click", async () => {{
+      const st = document.getElementById("setup-status");
+      st.textContent = "Opening sign-in flow in browser...";
+      try {{
+        const res = await fetch("/api/v1/accounts/connect", {{
+          method: "POST",
+          headers: {{"Content-Type": "application/json"}},
+          body: JSON.stringify({{
+            alias: document.getElementById("setup-alias").value.trim(),
+            mode: document.getElementById("setup-mode").value,
+            label: document.getElementById("setup-label").value.trim(),
+            authuser: parseInt(document.getElementById("setup-authuser").value || "0", 10),
+          }}),
+        }});
+        const data = await res.json();
+        st.textContent = data.error ? ("Error: " + data.error) : ("Started: " + (data.status || "in_progress") + ". Complete sign-in in the browser window, then click Done.");
+        setTimeout(loadAccounts, 2500);
+      }} catch (err) {{
+        st.textContent = "Request failed: " + err;
+      }}
+    }});
+
+    async function refreshAcct(alias) {{
+      const st = document.getElementById("setup-status");
+      st.textContent = "Running silent headless refresh for " + alias + "...";
+      const res = await fetch("/api/v1/accounts/refresh", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{ account: alias }}),
+      }});
+      const data = await res.json();
+      st.textContent = data.error ? ("Error: " + data.error) : ("Refresh queued for " + alias + ".");
+      setTimeout(loadAccounts, 2500);
+    }}
+
+    async function setDefaultAcct(alias) {{
+      await fetch("/api/v1/accounts/action", {{
+        method: "POST",
+        headers: {{"Content-Type": "application/json"}},
+        body: JSON.stringify({{ action: "set_default", account: alias }}),
+      }});
+      loadAccounts();
+    }}
+
+    loadAccounts();
+  </script>
+</body>
+</html>
+"""
 
 
 def render_dashboard_html(status: dict[str, Any]) -> str:
@@ -1886,6 +2130,33 @@ class HostingManager:
                     self._send_json(manager.list_accounts_safe(is_loopback_client=self._client_is_loopback()))
                     return
 
+                if path == "/api/v1/auth/status":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    check_reach = qs.get("check_reachability", ["0"])[0] in ("1", "true", "yes")
+                    accts = manager.list_accounts_safe(is_loopback_client=self._client_is_loopback())
+                    payload_auth = {
+                        **auth_security_summary(),
+                        "account_count": len(accts.get("accounts") or []),
+                        "default_account": accts.get("default_account"),
+                    }
+                    if check_reach:
+                        payload_auth["reachability"] = probe_google_chat_reachability()
+                    self._send_json(payload_auth)
+                    return
+
+                if path == "/setup":
+                    if not self._enforce_access(require_auth_if_intranet=False):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    reason = qs.get("reason", [""])[0]
+                    acct_q = qs.get("account", [""])[0]
+                    st = manager.status(is_loopback_client=self._client_is_loopback())
+                    body = render_setup_html(st, reason=reason, account=acct_q).encode("utf-8")
+                    self._send_bytes(HTTPStatus.OK, body, "text/html; charset=utf-8")
+                    return
+
                 if path == "/manifest.webmanifest":
                     if not self._enforce_access(require_auth_if_intranet=False):
                         return
@@ -1983,7 +2254,7 @@ class HostingManager:
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
 
-                if path in ("/api/v1/app/install", "/api/v1/app/dismiss-install", "/api/v1/app/open"):
+                if path in ("/api/v1/app/install", "/api/v1/app/dismiss-install", "/api/v1/app/open", "/api/v1/setup/launch"):
                     if not self._client_is_loopback():
                         self._send_json(
                             {"error": "Desktop app endpoints are strictly restricted to local loopback requests."},
@@ -1992,6 +2263,25 @@ class HostingManager:
                         return
                     body = self._read_json_body()
                     if body is None:
+                        return
+                    if path == "/api/v1/setup/launch":
+                        cfg = manager.load_config()
+                        active_port = manager.bound_port or cfg.port
+                        qs_parts: dict[str, str] = {}
+                        if body.get("reason"):
+                            qs_parts["reason"] = str(body["reason"])
+                        if body.get("account"):
+                            qs_parts["account"] = str(body["account"])
+                        start_path = "/setup" + (f"?{urllib.parse.urlencode(qs_parts)}" if qs_parts else "")
+                        res = open_dashboard_window(
+                            port=active_port,
+                            state_dir=manager.state_dir,
+                            start_path=start_path,
+                            prefer_installed=False,
+                            delegated=True,
+                            hosting_manager=manager,
+                        )
+                        self._send_json(res)
                         return
                     if path == "/api/v1/app/install":
                         cfg = manager.load_config()

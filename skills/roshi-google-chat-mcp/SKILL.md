@@ -9,7 +9,9 @@ The **Buddha of Automated Communication** for **Google Chat** — connects Antig
 
 ## 1. Connect Accounts & Verify Readiness
 
-- **Diagnostics**: Call `chat_doctor()` to inspect browser availability, connected accounts, `env_sources`, webhooks, vault stats, privacy lock state, and watcher status.
+- **Diagnostics**: Call `chat_doctor()` to inspect browser availability, local credential encryption backend (Windows DPAPI `win32-dpapi-v1` / PBKDF2-HMAC-SHA256), connected accounts, `env_sources`, webhooks, vault stats, privacy lock state, and watcher status.
+- **Native Single-Window Account Setup (`open_account_setup`)**: Call `open_account_setup(account=..., reason=...)` (or open `https://roshi.chat.local/setup`) to launch the host-agnostic single-window Account Access Setup UI in the user's real desktop (works identically across Antigravity, Hermes, Codex, Claude Code, VS Code, and CLI — no Antigravity `auth.json` API-key card).
+- **Encrypted Storage & On-Demand Re-Auth**: Tokens, cookies (domain/path-scoped), and webhook URLs are encrypted at rest in `~/.roshi-google-chat-mcp/` (`win32-dpapi-v1` on Windows, PBKDF2-HMAC-SHA256 on POSIX). Because Google sessions are long-lived, re-auth is **on-demand and reachability-gated** (no aggressive background polling; only notifies Agent Board `gchat.auth.reauth_required` if `chat.google.com` is online and silent refresh fails).
 - **Unified multi-account management (`list_accounts`, `manage_accounts`, `ROSHI_ACCOUNT`/`AGY_ACCOUNT`)**:
   - `list_accounts()` returns connected accounts (with `labels` and `is_default`) plus safe `env_sources` flags (`gchat_access_token_set`, `gchat_webhook_url_set`, `active_env_account`, never raw secrets).
   - `manage_accounts(action="list"|"set_default"|"add_label"|"remove_label"|"remove"|"sync_antigravity_oauth", account=..., label=...)` manages labels (`work`, `personal`, etc.), defaults, removal, and local Antigravity OAuth `auth.json` sync.

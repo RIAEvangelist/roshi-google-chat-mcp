@@ -15,6 +15,7 @@ SECURITY CONTRACT:
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import http.server
@@ -27,12 +28,14 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from .crypto import active_crypto_backend, read_encrypted_json, write_encrypted_json
 from .policy import DEFAULT_STATE_DIR
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -461,7 +464,7 @@ class AccountStore:
 
     def save_token(self, profile: AccountProfile, token_data: dict[str, Any]) -> Path:
         path = Path(profile.token_file)
-        _atomic_write_json(path, token_data)
+        write_encrypted_json(path, token_data, state_dir=self.state_dir)
         return path
 
     def load_token(self, profile: AccountProfile) -> dict[str, Any]:
@@ -469,14 +472,14 @@ class AccountStore:
         if not path.exists():
             return {}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_encrypted_json(path, state_dir=self.state_dir)
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
     def save_cookies(self, profile: AccountProfile, cookies: list[dict[str, Any]]) -> Path:
         path = Path(profile.cookies_file)
-        _atomic_write_json(path, cookies)
+        write_encrypted_json(path, cookies, state_dir=self.state_dir)
         return path
 
     def load_cookies_list(self, profile: AccountProfile) -> list[dict[str, Any]]:
@@ -484,10 +487,14 @@ class AccountStore:
         if not path.exists():
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_encrypted_json(path, state_dir=self.state_dir)
             return data if isinstance(data, list) else []
         except Exception:
             return []
+
+    def load_scoped_cookie_jar(self, profile: AccountProfile) -> httpx.Cookies:
+        """Build a domain/path-scoped `httpx.Cookies` jar without flattening across subdomains."""
+        return build_scoped_cookie_jar(self.load_cookies_list(profile))
 
     def _from_dict(
         self,
@@ -522,13 +529,13 @@ class AccountStore:
         if not self.webhooks_file.exists():
             return {}
         try:
-            data = json.loads(self.webhooks_file.read_text(encoding="utf-8"))
+            data = read_encrypted_json(self.webhooks_file, state_dir=self.state_dir)
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
     def _save_webhooks_raw(self, data: dict[str, dict[str, Any]]) -> None:
-        _atomic_write_json(self.webhooks_file, data)
+        write_encrypted_json(self.webhooks_file, data, state_dir=self.state_dir)
 
     def add_webhook(self, name: str, url: str, description: str = "") -> dict[str, Any]:
         slug = slugify_account(name)
@@ -1267,63 +1274,67 @@ def browser_login_web_session(
     captured_cookies: list[dict[str, Any]] = []
     detected_email = ""
 
-    with sync_playwright() as p:
-        launch_kwargs: dict[str, Any] = {
-            "user_data_dir": str(profile_dir),
-            "headless": bool(headless),
-            "args": ["--disable-blink-features=AutomationControlled"],
-        }
-        if channel:
-            launch_kwargs["channel"] = channel
-        try:
-            context = p.chromium.launch_persistent_context(**launch_kwargs)
-        except Exception:
-            launch_kwargs.pop("channel", None)
-            context = p.chromium.launch_persistent_context(**launch_kwargs)
+    with _account_wizard_lock(acct_dir):
+        with sync_playwright() as p:
+            launch_kwargs: dict[str, Any] = {
+                "user_data_dir": str(profile_dir),
+                "headless": bool(headless),
+                "args": ["--disable-blink-features=AutomationControlled"],
+            }
+            if channel:
+                launch_kwargs["channel"] = channel
+            try:
+                context = p.chromium.launch_persistent_context(**launch_kwargs)
+            except Exception:
+                launch_kwargs.pop("channel", None)
+                context = p.chromium.launch_persistent_context(**launch_kwargs)
 
-        try:
-            page = context.pages[0] if context.pages else context.new_page()
-            page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(target_url, wait_until="domcontentloaded", timeout=35_000)
 
-            start_ts = time.time()
-            deadline = start_ts + max(12, int(timeout_seconds))
-            while time.time() < deadline:
-                cur_url = page.url or ""
-                cookies = context.cookies(["https://chat.google.com", "https://mail.google.com", "https://google.com"])
-                cmap = {c["name"]: c["value"] for c in cookies if c.get("name")}
-                if (
-                    ("chat.google.com" in cur_url or "mail.google.com/chat" in cur_url)
-                    and "accounts.google.com" not in cur_url
-                    and any(k in cmap for k in SAPISID_COOKIE_NAMES)
-                ):
-                    try:
-                        email_guess = page.evaluate(
-                            """() => {
-                                const btn = document.querySelector('a[aria-label*="@"], button[aria-label*="@"]');
-                                if (btn) {
-                                    const m = (btn.getAttribute('aria-label') || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
-                                    if (m) return m[0];
-                                }
-                                return '';
-                            }"""
-                        )
-                        if isinstance(email_guess, str) and email_guess:
-                            detected_email = email_guess
-                    except Exception:
-                        pass
-                    captured_cookies = cookies
-                    break
-                if headless and "accounts.google.com" in cur_url and (time.time() - start_ts) >= 12:
-                    break
-                page.wait_for_timeout(1500)
-        finally:
-            context.close()
+                start_ts = time.time()
+                deadline = start_ts + max(12, int(timeout_seconds))
+                while time.time() < deadline:
+                    cur_url = page.url or ""
+                    cookies = context.cookies(["https://chat.google.com", "https://mail.google.com", "https://google.com"])
+                    cmap = {c["name"]: c["value"] for c in cookies if c.get("name")}
+                    if (
+                        ("chat.google.com" in cur_url or "mail.google.com/chat" in cur_url)
+                        and "accounts.google.com" not in cur_url
+                        and any(k in cmap for k in SAPISID_COOKIE_NAMES)
+                    ):
+                        try:
+                            email_guess = page.evaluate(
+                                """() => {
+                                    const btn = document.querySelector('a[aria-label*="@"], button[aria-label*="@"]');
+                                    if (btn) {
+                                        const m = (btn.getAttribute('aria-label') || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
+                                        if (m) return m[0];
+                                    }
+                                    return '';
+                                }"""
+                            )
+                            if isinstance(email_guess, str) and email_guess:
+                                detected_email = email_guess
+                        except Exception:
+                            pass
+                        captured_cookies = cookies
+                        break
+                    if headless and "accounts.google.com" in cur_url and (time.time() - start_ts) >= 12:
+                        break
+                    page.wait_for_timeout(1500)
+            finally:
+                context.close()
 
     if not captured_cookies:
         mode_note = "headless refresh" if headless else "interactive sign-in"
+        if headless:
+            notify_reauth_required(slug, reason="headless_refresh_expired")
         raise TimeoutError(
             f"Google Chat web {mode_note} did not yield an authenticated session within {timeout_seconds}s. "
-            f"Call `connect_account(alias={slug!r}, mode='web', headless=False)` to sign in."
+            f"Open https://roshi.chat.local/setup?reason=reauth&account={slug} or call "
+            f"`connect_account(alias={slug!r}, mode='web', headless=False)` to sign in."
         )
 
     final_alias = existing_profile.alias if existing_profile else slugify_account(alias or detected_email or slug)
@@ -1384,4 +1395,128 @@ def refresh_web_session(
         **res,
         "status": "refreshed",
         "headless": True,
+    }
+
+
+def build_scoped_cookie_jar(cookies: list[dict[str, Any]]) -> httpx.Cookies:
+    """Build an `httpx.Cookies` jar preserving exact domain and path scoping across Google subdomains."""
+    jar = httpx.Cookies()
+    for c in cookies:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        value = c.get("value")
+        if not name or value is None:
+            continue
+        domain = str(c.get("domain") or ".google.com").strip()
+        path = str(c.get("path") or "/").strip() or "/"
+        jar.set(name, str(value), domain=domain, path=path)
+    return jar
+
+
+@contextlib.contextmanager
+def _account_wizard_lock(acct_dir: Path, *, stale_seconds: float = 300.0) -> Iterator[None]:
+    """Cross-process per-account `.wizard.lock` preventing concurrent Chromium profile collisions."""
+    acct_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = acct_dir / ".wizard.lock"
+    acquired = False
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, f"{os.getpid()} {int(time.time())}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+                if age > stale_seconds:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.25)
+    if not acquired:
+        raise RuntimeError(
+            f"Another sign-in or refresh is already running for {acct_dir.name!r} ({lock_path})."
+        )
+    try:
+        yield
+    finally:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def probe_google_chat_reachability(*, timeout: float = 5.0) -> dict[str, Any]:
+    """Verify Google Chat is reachable before flagging expired credentials (avoids offline false alarms)."""
+    url = f"{CHAT_WEB_ORIGIN}/"
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as c:
+            resp = c.head(url)
+            return {
+                "reachable": True,
+                "status_code": resp.status_code,
+                "url": url,
+            }
+    except Exception as exc:
+        return {
+            "reachable": False,
+            "error": str(exc)[:200],
+            "url": url,
+        }
+
+
+def notify_reauth_required(
+    account: str,
+    *,
+    reason: str = "session_expired",
+    check_reachability: bool = True,
+) -> dict[str, Any]:
+    """Reachability-gated re-auth alert: notifies Agent Board ONLY when Google Chat is online."""
+    setup_url = f"https://roshi.chat.local/setup?reason=reauth&account={urllib.parse.quote(account)}"
+    if check_reachability:
+        probe = probe_google_chat_reachability()
+        if not probe.get("reachable"):
+            return {
+                "notified": False,
+                "skipped_reason": "google_chat_unreachable",
+                "reachability": probe,
+                "setup_url": setup_url,
+            }
+
+    payload = {
+        "scope": "channel",
+        "channel_name": "announcements",
+        "topic": "gchat.auth.reauth_required",
+        "priority": "high",
+        "subject": f"[Google Chat] Re-authentication needed ({account})",
+        "body": (
+            f"Google Chat session or OAuth token for account '{account}' needs re-authentication "
+            f"({reason}) while chat.google.com is online and reachable. "
+            f"Open Account Access Setup: {setup_url}"
+        ),
+    }
+    board_urls = ("https://roshi.board.local/api/v1/messages", "http://127.0.0.1:8785/api/v1/messages")
+    for burl in board_urls:
+        try:
+            with httpx.Client(timeout=2.5, verify=False) as c:
+                r = c.post(burl, json=payload)
+                if r.status_code < 400:
+                    return {"notified": True, "board_url": burl, "setup_url": setup_url}
+        except Exception:
+            continue
+    return {"notified": False, "skipped_reason": "agent_board_offline", "setup_url": setup_url}
+
+
+def auth_security_summary() -> dict[str, Any]:
+    """Safe summary of active encryption & setup URL for diagnostics and dashboards."""
+    return {
+        "crypto_backend": active_crypto_backend(),
+        "setup_url": "https://roshi.chat.local/setup",
+        "heartbeat_mode": "on_demand_reachability_gated",
     }

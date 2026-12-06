@@ -455,12 +455,12 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(out_res["due_count"], 1)
         self.assertEqual(out_res["dispatched"][0]["status"], "sent")
 
-    def test_6_mcp_server_registers_all_34_tools(self) -> None:
+    def test_6_mcp_server_registers_all_35_tools(self) -> None:
         from gchat_mcp import server
 
         tools = server.mcp._tool_manager.list_tools()
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 34)
+        self.assertEqual(len(names), 35)
         for expected in (
             "chat_doctor",
             "connect_account",
@@ -468,6 +468,8 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             "list_accounts",
             "manage_accounts",
             "manage_hosting",
+            "open_dashboard",
+            "open_account_setup",
             "open_dashboard",
             "list_spaces",
             "get_thread",
@@ -776,35 +778,17 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             self.assertNotIn("GOCSPX-never-echo-me", buf.getvalue())
             self.assertNotIn("ya29.masked-in-list-accounts", buf.getvalue())
 
-    def test_12_auth_json_schema_and_version_consistency(self) -> None:
-        # Validate zero-secret repo auth.json
+    def test_12_host_agnostic_auth_and_version_consistency(self) -> None:
+        # Per Roshi ecosystem auth standard, browser/session MCPs do NOT ship Antigravity's
+        # plugin auth.json API-key card — auth lives in the MCP's own native /setup & dashboard UI.
         auth_file = REPO_ROOT / "auth.json"
-        self.assertTrue(auth_file.exists())
-        auth_data = json.loads(auth_file.read_text(encoding="utf-8"))
-        providers = auth_data["providers"]
-        self.assertIn("google_chat_token", providers)
-        self.assertIn("google_chat_webhook", providers)
+        self.assertFalse(auth_file.exists())
 
-        tok_p = providers["google_chat_token"]
-        self.assertEqual(tok_p["type"], "api_key")
-        self.assertTrue(tok_p["optional"])
-        self.assertEqual(tok_p["domains"], ["chat.googleapis.com", "www.googleapis.com"])
-        self.assertEqual(tok_p["delivery"], "env")
-        self.assertEqual(tok_p["env"], {"GCHAT_ACCESS_TOKEN": "{key}"})
-
-        wh_p = providers["google_chat_webhook"]
-        self.assertEqual(wh_p["type"], "api_key")
-        self.assertTrue(wh_p["optional"])
-        self.assertEqual(wh_p["domains"], ["chat.googleapis.com"])
-        self.assertEqual(wh_p["delivery"], "env")
-        self.assertEqual(wh_p["env"], {"GCHAT_WEBHOOK_URL": "{key}"})
-
-        # Ensure zero real secrets in auth.json and auth.oauth2.template.json
+        # Ensure zero real secrets in auth.oauth2.template.json
         tmpl_file = REPO_ROOT / "auth.oauth2.template.json"
         self.assertTrue(tmpl_file.exists())
         tmpl_raw = tmpl_file.read_text(encoding="utf-8")
         self.assertNotIn("GOCSPX-", tmpl_raw)
-        self.assertNotIn("ya29.", auth_file.read_text(encoding="utf-8"))
         tmpl = json.loads(tmpl_raw)
         g_oauth = tmpl["providers"]["google"]
         self.assertEqual(g_oauth["type"], "oauth2")
@@ -829,6 +813,63 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
             self.assertEqual(manifest["version"], "0.2.0", f"Version mismatch in {rel}")
         server_manifest = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))
         self.assertEqual(server_manifest["packages"][0]["version"], "0.2.0")
+
+    def test_13_encrypted_secret_vault_scoped_cookies_and_reachability_reauth(self) -> None:
+        from gchat_mcp.auth import build_scoped_cookie_jar, notify_reauth_required
+        from gchat_mcp.crypto import is_encrypted_envelope
+
+        # 1) Token, cookies, and webhooks are encrypted at rest (zero plaintext secrets on disk)
+        prof = self.store.upsert_account(
+            AccountProfile(alias="enc_acct", mode="oauth", email="enc@example.com")
+        )
+        self.store.save_token(prof, {"access_token": "ya29.super-secret-oauth-tok", "expires_at": 9999999999})
+        raw_tok_disk = Path(prof.token_file).read_text(encoding="utf-8")
+        self.assertNotIn("ya29.super-secret-oauth-tok", raw_tok_disk)
+        self.assertTrue(is_encrypted_envelope(json.loads(raw_tok_disk)))
+        self.assertEqual(self.store.load_token(prof)["access_token"], "ya29.super-secret-oauth-tok")
+
+        cookies_in = [
+            {"name": "SAPISID", "value": "secret-sapisid-val", "domain": ".google.com", "path": "/"},
+            {"name": "OSID", "value": "chat-osid-val", "domain": "chat.google.com", "path": "/"},
+            {"name": "OSID", "value": "mail-osid-val", "domain": "mail.google.com", "path": "/chat"},
+        ]
+        self.store.save_cookies(prof, cookies_in)
+        raw_ck_disk = Path(prof.cookies_file).read_text(encoding="utf-8")
+        self.assertNotIn("secret-sapisid-val", raw_ck_disk)
+        self.assertTrue(is_encrypted_envelope(json.loads(raw_ck_disk)))
+        self.assertEqual(len(self.store.load_cookies_list(prof)), 3)
+
+        # 2) Domain/path-scoped cookie jar never flattens or clobbers across subdomains
+        jar = build_scoped_cookie_jar(self.store.load_cookies_list(prof))
+        self.assertEqual(jar.get("OSID", domain="chat.google.com", path="/"), "chat-osid-val")
+        self.assertEqual(jar.get("OSID", domain="mail.google.com", path="/chat"), "mail-osid-val")
+
+        # 3) Webhooks are encrypted at rest and transparently readable
+        self.store.add_webhook("ops_enc", "https://chat.googleapis.com/v1/spaces/X/messages?key=K9&token=T9")
+        raw_wh_disk = self.store.webhooks_file.read_text(encoding="utf-8")
+        self.assertNotIn("token=T9", raw_wh_disk)
+        self.assertTrue(is_encrypted_envelope(json.loads(raw_wh_disk)))
+        self.assertEqual(
+            self.store.get_webhook_url("ops_enc")[1],
+            "https://chat.googleapis.com/v1/spaces/X/messages?key=K9&token=T9",
+        )
+
+        # 4) Backward-compatible plaintext read still works seamlessly
+        legacy_path = Path(prof.token_file)
+        legacy_path.write_text(json.dumps({"access_token": "ya29.legacy-plain"}), encoding="utf-8")
+        self.assertEqual(self.store.load_token(prof)["access_token"], "ya29.legacy-plain")
+
+        # 5) Reachability-gated reauth skips alert cleanly when offline (no false popups on Wi-Fi drop)
+        from unittest import mock as _mock
+
+        with _mock.patch(
+            "gchat_mcp.auth.probe_google_chat_reachability",
+            return_value={"reachable": False, "error": "offline"},
+        ):
+            res = notify_reauth_required("enc_acct", reason="session_expired", check_reachability=True)
+            self.assertFalse(res["notified"])
+            self.assertEqual(res["skipped_reason"], "google_chat_unreachable")
+            self.assertIn("https://roshi.chat.local/setup?reason=reauth&account=enc_acct", res["setup_url"])
 
 
 if __name__ == "__main__":

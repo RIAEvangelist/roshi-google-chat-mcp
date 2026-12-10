@@ -465,6 +465,16 @@ def verify_bearer_or_cookie(headers: Any, expected_bearer_token: str) -> bool:
     return verify_session_cookie_header(cookie_hdr, expected)
 
 
+def detect_mdns_hostname() -> str:
+    """Return clean RFC 6762 `<machine-name>.local` mDNS hostname (e.g. `codex-prime.local`)."""
+    import re
+    import socket
+
+    raw = (socket.gethostname() or "").strip().split(".", 1)[0]
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+    return f"{slug}.local" if slug else ""
+
+
 def build_lan_share_payload(
     *,
     service_name: str,
@@ -473,19 +483,37 @@ def build_lan_share_payload(
     lan_ips: list[str],
     bearer_token: str,
     intranet_enabled: bool,
+    mdns_hostname: str | None = None,
 ) -> dict[str, Any]:
-    """Build loopback-only phone/intranet sharing payload with offline SVG QR codes & #pair= links."""
+    """Build loopback-only phone/intranet sharing payload with offline SVG QR codes & #pair= links.
+
+    Supports both mDNS (`http://<machine-name>.local:<port>/#pair=...`, default) and direct IP
+    (`http://<lan_ip>:<port>/#pair=...`) so users can pick mDNS or IP cleanly.
+    """
     tok = (bearer_token or "").strip()
     primary_ip = lan_ips[0] if lan_ips else ""
-    lan_base = f"http://{primary_ip}:{int(port)}/" if primary_ip else ""
+    mdns_host = (mdns_hostname or "").strip().lower() or detect_mdns_hostname()
+    if mdns_host and not mdns_host.endswith(".local"):
+        mdns_host = f"{mdns_host}.local"
+    mdns_base = f"http://{mdns_host}:{int(port)}/" if (mdns_host and int(port) > 0) else ""
+    ip_base = f"http://{primary_ip}:{int(port)}/" if (primary_ip and int(port) > 0) else ""
     canonical_base = f"https://{local_hostname}/" if local_hostname else ""
+    default_mode = "mdns" if mdns_base else "ip"
 
     if not intranet_enabled or not tok:
         return {
             "status": "local_only",
             "service_name": service_name,
             "intranet_enabled": False,
-            "lan_base_url": lan_base,
+            "default_mode": default_mode,
+            "mdns_hostname": mdns_host,
+            "mdns_base_url": mdns_base,
+            "mdns_share_url": "",
+            "mdns_qr_svg": "",
+            "ip_base_url": ip_base,
+            "ip_share_url": "",
+            "ip_qr_svg": "",
+            "lan_base_url": ip_base,
             "canonical_base_url": canonical_base,
             "share_url": "",
             "canonical_share_url": "",
@@ -496,16 +524,29 @@ def build_lan_share_payload(
         }
 
     # Hash fragment (#pair=...) never travels in HTTP logs/Referer and is wiped immediately into an HttpOnly cookie
-    share_url = f"{lan_base}#pair={tok}" if lan_base else (f"{canonical_base}#pair={tok}" if canonical_base else "")
+    mdns_share_url = f"{mdns_base}#pair={tok}" if mdns_base else ""
+    ip_share_url = f"{ip_base}#pair={tok}" if ip_base else ""
     canonical_share_url = f"{canonical_base}#pair={tok}" if canonical_base else ""
-    qr_svg = render_qr_svg(share_url, size_px=188) if share_url else ""
+    mdns_qr_svg = render_qr_svg(mdns_share_url, size_px=188) if mdns_share_url else ""
+    ip_qr_svg = render_qr_svg(ip_share_url, size_px=188) if ip_share_url else ""
     canonical_qr_svg = render_qr_svg(canonical_share_url, size_px=188) if canonical_share_url else ""
+
+    share_url = mdns_share_url or ip_share_url or canonical_share_url
+    qr_svg = mdns_qr_svg or ip_qr_svg or canonical_qr_svg
 
     return {
         "status": "ok",
         "service_name": service_name,
         "intranet_enabled": True,
-        "lan_base_url": lan_base,
+        "default_mode": default_mode,
+        "mdns_hostname": mdns_host,
+        "mdns_base_url": mdns_base,
+        "mdns_share_url": mdns_share_url,
+        "mdns_qr_svg": mdns_qr_svg,
+        "ip_base_url": ip_base,
+        "ip_share_url": ip_share_url,
+        "ip_qr_svg": ip_qr_svg,
+        "lan_base_url": ip_base,
         "canonical_base_url": canonical_base,
         "share_url": share_url,
         "canonical_share_url": canonical_share_url,
@@ -665,7 +706,12 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
   // Skip auto-widget if page already renders its own dedicated #hosting-share-box
   if (document.getElementById('hosting-share-box')) return;
 
-  var state = { data: null, mode: 'lan', collapsed: false };
+  var savedMode = 'mdns';
+  try {
+    var sm = window.localStorage && window.localStorage.getItem('roshi_lan_share_mode');
+    if (sm === 'ip' || sm === 'mdns') savedMode = sm;
+  } catch (_) {}
+  var state = { data: null, mode: savedMode, collapsed: false };
 
   function copyClip(text, btn, doneLabel) {
     if (!text) return;
@@ -717,16 +763,18 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
   function render() {
     var d = state.data;
     var existing = document.getElementById('roshi-lan-qr-widget');
-    if (!d || !d.intranet_enabled || (!d.qr_svg && !d.canonical_qr_svg)) {
+    if (!d || !d.intranet_enabled || (!d.mdns_qr_svg && !d.ip_qr_svg && !d.qr_svg)) {
       if (existing) existing.remove();
       return;
     }
     var el = ensureHost();
-    var useCanon = state.mode === 'canonical' && d.canonical_qr_svg;
-    var qr = useCanon ? d.canonical_qr_svg : (d.qr_svg || d.canonical_qr_svg);
-    var shareUrl = useCanon ? d.canonical_share_url : (d.share_url || d.canonical_share_url);
-    var baseUrl = useCanon ? d.canonical_base_url : (d.lan_base_url || d.canonical_base_url);
-    var modeLabel = useCanon ? 'HTTPS (.local)' : 'Phone Wi-Fi IP';
+    var hasMdns = !!(d.mdns_qr_svg && d.mdns_share_url);
+    var hasIp = !!(d.ip_qr_svg && d.ip_share_url);
+    var useIp = (state.mode === 'ip' && hasIp) || (!hasMdns && hasIp);
+    var qr = useIp ? d.ip_qr_svg : (d.mdns_qr_svg || d.qr_svg || d.ip_qr_svg);
+    var shareUrl = useIp ? d.ip_share_url : (d.mdns_share_url || d.share_url || d.ip_share_url);
+    var baseUrl = useIp ? (d.ip_base_url || d.lan_base_url) : (d.mdns_base_url || d.ip_base_url || d.lan_base_url);
+    var modeLabel = useIp ? 'Direct LAN IP' : ('mDNS \u2022 ' + (d.mdns_hostname || 'machine.local'));
     var tokenMatch = (shareUrl || '').match(/#pair=(.+)$/);
     var rawToken = tokenMatch ? decodeURIComponent(tokenMatch[1]) : '';
 
@@ -740,6 +788,16 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
       return;
     }
 
+    var pillBase = 'padding:4px 10px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid ';
+    var mdnsStyle = pillBase + (!useIp ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
+    var ipStyle = pillBase + (useIp ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
+    var modeSwitchHtml = (hasMdns && hasIp)
+      ? '<div style="display:inline-flex;gap:4px;padding:3px;border-radius:9px;background:#08101c;border:1px solid #223249;width:fit-content;">' +
+          '<button id="rsh-mode-mdns" style="' + mdnsStyle + '">mDNS (Default)</button>' +
+          '<button id="rsh-mode-ip" style="' + ipStyle + '">IP Address</button>' +
+        '</div>'
+      : '';
+
     el.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">' +
         '<div style="font-size:13px;font-weight:700;color:#f3d285;">Phone &amp; Intranet Share (Offline QR)</div>' +
@@ -747,7 +805,8 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
       '</div>' +
       '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">' +
         '<div style="background:#fff;padding:6px;border-radius:10px;line-height:0;box-shadow:0 6px 18px rgba(0,0,0,0.35);flex-shrink:0;">' + qr + '</div>' +
-        '<div style="flex:1;min-width:165px;display:flex;flex-direction:column;gap:7px;">' +
+        '<div style="flex:1;min-width:175px;display:flex;flex-direction:column;gap:7px;">' +
+          modeSwitchHtml +
           '<div style="font-size:12px;color:#9aa9be;line-height:1.45;">' +
             '<strong style="color:#e6eef8;">Scan with Phone Camera</strong> (' + modeLabel + ')<br/>' +
             '100% local QR &bull; pairs via HttpOnly cookie with no query-string token.' +
@@ -755,7 +814,6 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
           '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
             '<button id="rsh-qr-copy-link" style="padding:6px 11px;border-radius:8px;border:none;background:linear-gradient(135deg,#d4a853,#e6c278);color:#08101c;font-size:12px;font-weight:700;cursor:pointer;">Copy Share Link</button>' +
             '<button id="rsh-qr-copy-tok" style="padding:6px 10px;border-radius:8px;border:1px solid #2b3c54;background:#132035;color:#e6eef8;font-size:12px;font-weight:600;cursor:pointer;">Copy Token</button>' +
-            (d.canonical_qr_svg && d.qr_svg ? '<button id="rsh-qr-toggle" style="padding:6px 10px;border-radius:8px;border:1px solid #2b3c54;background:#132035;color:#9aa9be;font-size:11.5px;cursor:pointer;">' + (useCanon ? 'Phone IP QR' : '.local HTTPS QR') + '</button>' : '') +
           '</div>' +
           '<div style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:#8ea1ba;word-break:break-all;">' + baseUrl + '</div>' +
         '</div>' +
@@ -764,8 +822,10 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
     el.querySelector('#rsh-qr-hide').onclick = function(){ state.collapsed = true; render(); };
     el.querySelector('#rsh-qr-copy-link').onclick = function(ev){ copyClip(shareUrl, ev.target, 'Link Copied!'); };
     el.querySelector('#rsh-qr-copy-tok').onclick = function(ev){ copyClip(rawToken, ev.target, 'Token Copied!'); };
-    var tbtn = el.querySelector('#rsh-qr-toggle');
-    if (tbtn) tbtn.onclick = function(){ state.mode = useCanon ? 'lan' : 'canonical'; render(); };
+    var bm = el.querySelector('#rsh-mode-mdns');
+    var bi = el.querySelector('#rsh-mode-ip');
+    if (bm) bm.onclick = function(){ state.mode = 'mdns'; try { window.localStorage.setItem('roshi_lan_share_mode', 'mdns'); } catch (_) {} render(); };
+    if (bi) bi.onclick = function(){ state.mode = 'ip'; try { window.localStorage.setItem('roshi_lan_share_mode', 'ip'); } catch (_) {} render(); };
   }
 
   function refreshShare() {

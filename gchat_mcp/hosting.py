@@ -4821,7 +4821,11 @@ class HostingManager:
                 local_hostname=LOCAL_HOSTNAME,
                 get_state_fn=_lan_state,
             )
-            httpd = _SanctuaryHTTPServer((target_host, target_port), handler_cls)
+            from .lan_share import bind_http_server_with_fallback
+
+            httpd, _actual_p, _fell_back = bind_http_server_with_fallback(
+                _SanctuaryHTTPServer, target_host, target_port, handler_cls
+            )
             actual_host, actual_port = httpd.server_address[0], int(httpd.server_address[1])
             thread = threading.Thread(
                 target=httpd.serve_forever,

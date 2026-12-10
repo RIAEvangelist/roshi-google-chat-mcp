@@ -475,14 +475,80 @@ def detect_machine_slug() -> str:
 
 
 def detect_mdns_hostname(local_hostname: str = "") -> str:
-    """Return machine-prefixed mDNS hostname, e.g. `codex-prime.roshi.env.local` (or `codex-prime.local`)."""
+    """Return single-label RFC 6762 mDNS hostname, e.g. `codex-prime-roshi-env.local` (or `codex-prime.local`).
+
+    Single-label `<name>.local` resolves natively via mDNS on Windows 10/11 (dnscache),
+    iOS, macOS, Android 12+, and Linux Avahi without any `hosts` file edits.
+    """
+    import re
+
     slug = detect_machine_slug()
     hn = (local_hostname or "").strip().lower().rstrip(".")
     if hn:
-        if slug and not hn.startswith(f"{slug}."):
-            return f"{slug}.{hn}"
-        return hn
+        base = hn[:-6] if hn.endswith(".local") else hn
+        base_slug = re.sub(r"[^a-z0-9-]+", "-", base).strip("-")
+        if slug and base_slug and not base_slug.startswith(f"{slug}-"):
+            label = f"{slug}-{base_slug}"
+        else:
+            label = base_slug or slug
+        label = label[:63].strip("-")
+        return f"{label}.local" if label else ""
     return f"{slug}.local" if slug else ""
+
+
+def _is_tcp_port_occupied(host: str, port: int) -> bool:
+    """Detect active TCP listener even on Windows where SO_REUSEADDR silently allows double-binding."""
+    import socket
+
+    if int(port or 0) <= 0:
+        return False
+    probe_host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.05)
+        return s.connect_ex((probe_host, int(port))) == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def bind_http_server_with_fallback(
+    server_cls: type,
+    host: str,
+    preferred_port: int,
+    handler_cls: type,
+    *args: Any,
+    **kwargs: Any,
+) -> tuple[Any, int, bool]:
+    """Bind `server_cls((host, preferred_port), handler_cls)`; on port conflict, bind any free OS port (`port=0`).
+
+    Returns `(server_instance, actual_port, fell_back_to_random_port)`.
+    Because Roshi MCPs are reached via canonical `.local` / mDNS domains through Roshi's Server Manager,
+    any open internal port works seamlessly once registered.
+    """
+    import errno as _errno
+
+    target_port = int(preferred_port or 0)
+    if target_port > 0 and _is_tcp_port_occupied(host, target_port):
+        srv = server_cls((host, 0), handler_cls, *args, **kwargs)
+        return srv, int(srv.server_address[1]), True
+    try:
+        srv = server_cls((host, target_port), handler_cls, *args, **kwargs)
+        return srv, int(srv.server_address[1]), False
+    except OSError as exc:
+        winerr = getattr(exc, "winerror", None)
+        is_port_busy = (
+            exc.errno in (_errno.EADDRINUSE, _errno.EACCES)
+            or winerr in (10048, 10013)
+        )
+        if target_port == 0 or not is_port_busy:
+            raise
+        srv = server_cls((host, 0), handler_cls, *args, **kwargs)
+        return srv, int(srv.server_address[1]), True
 
 
 def _is_local_port_80_active() -> bool:
@@ -531,6 +597,10 @@ def build_lan_share_payload(
         mdns_base = ""
     ip_base = f"http://{primary_ip}:{int(port)}/" if (primary_ip and int(port) > 0) else ""
     canonical_base = f"https://{local_hostname}/" if local_hostname else ""
+    machine_slug = detect_machine_slug()
+    trust_mdns_url = f"http://{machine_slug}.local/trust" if (machine_slug and has_p80) else ""
+    trust_ip_url = f"http://{primary_ip}/trust" if (primary_ip and has_p80) else ""
+    trust_url = trust_mdns_url or trust_ip_url
     default_mode = "mdns" if mdns_base else "ip"
 
     if not intranet_enabled or not tok:
@@ -548,6 +618,10 @@ def build_lan_share_payload(
             "ip_qr_svg": "",
             "lan_base_url": ip_base,
             "canonical_base_url": canonical_base,
+            "trust_url": trust_url,
+            "trust_mdns_url": trust_mdns_url,
+            "trust_ip_url": trust_ip_url,
+            "trust_qr_svg": "",
             "share_url": "",
             "canonical_share_url": "",
             "qr_svg": "",
@@ -563,6 +637,7 @@ def build_lan_share_payload(
     mdns_qr_svg = render_qr_svg(mdns_share_url, size_px=188) if mdns_share_url else ""
     ip_qr_svg = render_qr_svg(ip_share_url, size_px=188) if ip_share_url else ""
     canonical_qr_svg = render_qr_svg(canonical_share_url, size_px=188) if canonical_share_url else ""
+    trust_qr_svg = render_qr_svg(trust_url, size_px=188) if trust_url else ""
 
     share_url = mdns_share_url or ip_share_url or canonical_share_url
     qr_svg = mdns_qr_svg or ip_qr_svg or canonical_qr_svg
@@ -581,6 +656,10 @@ def build_lan_share_payload(
         "ip_qr_svg": ip_qr_svg,
         "lan_base_url": ip_base,
         "canonical_base_url": canonical_base,
+        "trust_url": trust_url,
+        "trust_mdns_url": trust_mdns_url,
+        "trust_ip_url": trust_ip_url,
+        "trust_qr_svg": trust_qr_svg,
         "share_url": share_url,
         "canonical_share_url": canonical_share_url,
         "qr_svg": qr_svg,
@@ -647,6 +726,9 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
     </form>
     <div class="err" id="err-box"></div>
     <div class="note">Sets a secure HttpOnly session cookie on this device — no token stays in the URL bar.{f" ({safe_host})" if safe_host else ""}</div>
+    <div class="note" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">
+      Want trusted HTTPS padlock &amp; Installable App (PWA)? <a id="trust-link" href="/trust" style="color:#d4a853;font-weight:600;">Install Local CA Certificate</a>
+    </div>
   </div>
   <script>
     (function() {{
@@ -822,14 +904,22 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
     }
 
     var pillBase = 'padding:4px 10px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid ';
-    var mdnsStyle = pillBase + (!useIp ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
-    var ipStyle = pillBase + (useIp ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
-    var modeSwitchHtml = (hasMdns && hasIp)
-      ? '<div style="display:inline-flex;gap:4px;padding:3px;border-radius:9px;background:#08101c;border:1px solid #223249;width:fit-content;">' +
-          '<button id="rsh-mode-mdns" style="' + mdnsStyle + '">mDNS (Default)</button>' +
-          '<button id="rsh-mode-ip" style="' + ipStyle + '">IP Address</button>' +
-        '</div>'
-      : '';
+    var mdnsStyle = pillBase + (state.mode === 'mdns' || (!useIp && state.mode !== 'cert') ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
+    var ipStyle = pillBase + (state.mode === 'ip' ? 'rgba(212,168,83,0.75);background:rgba(212,168,83,0.22);color:#f3d285;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
+    var certStyle = pillBase + (state.mode === 'cert' ? 'rgba(56,189,248,0.75);background:rgba(56,189,248,0.18);color:#7dd3fc;' : '#2b3c54;background:#0d1727;color:#9aa9be;');
+    var useCert = state.mode === 'cert' && !!(d.trust_qr_svg && d.trust_url);
+    if (useCert) {
+      qr = d.trust_qr_svg;
+      shareUrl = d.trust_url;
+      baseUrl = d.trust_url;
+      modeLabel = 'HTTPS CA Certificate Setup';
+    }
+    var modeSwitchHtml =
+      '<div style="display:inline-flex;gap:4px;padding:3px;border-radius:9px;background:#08101c;border:1px solid #223249;width:fit-content;flex-wrap:wrap;">' +
+        (hasMdns ? '<button id="rsh-mode-mdns" style="' + mdnsStyle + '">mDNS (Default)</button>' : '') +
+        (hasIp ? '<button id="rsh-mode-ip" style="' + ipStyle + '">IP Address</button>' : '') +
+        (d.trust_qr_svg ? '<button id="rsh-mode-cert" style="' + certStyle + '">HTTPS Cert</button>' : '') +
+      '</div>';
 
     el.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">' +
@@ -841,12 +931,13 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
         '<div style="flex:1;min-width:175px;display:flex;flex-direction:column;gap:7px;">' +
           modeSwitchHtml +
           '<div style="font-size:12px;color:#9aa9be;line-height:1.45;">' +
-            '<strong style="color:#e6eef8;">Scan with Phone Camera</strong> (' + modeLabel + ')<br/>' +
-            '100% local QR &bull; pairs via HttpOnly cookie with no query-string token.' +
+            (useCert
+              ? '<strong style="color:#7dd3fc;">1-Time HTTPS Certificate Install</strong><br/>Scan on phone to download Roshi Local CA (.mobileconfig / .crt) for padlock HTTPS &amp; PWAs.'
+              : '<strong style="color:#e6eef8;">Scan with Phone Camera</strong> (' + modeLabel + ')<br/>100% local QR &bull; pairs via HttpOnly cookie with no query-string token.') +
           '</div>' +
           '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-            '<button id="rsh-qr-copy-link" style="padding:6px 11px;border-radius:8px;border:none;background:linear-gradient(135deg,#d4a853,#e6c278);color:#08101c;font-size:12px;font-weight:700;cursor:pointer;">Copy Share Link</button>' +
-            '<button id="rsh-qr-copy-tok" style="padding:6px 10px;border-radius:8px;border:1px solid #2b3c54;background:#132035;color:#e6eef8;font-size:12px;font-weight:600;cursor:pointer;">Copy Token</button>' +
+            '<button id="rsh-qr-copy-link" style="padding:6px 11px;border-radius:8px;border:none;background:linear-gradient(135deg,#d4a853,#e6c278);color:#08101c;font-size:12px;font-weight:700;cursor:pointer;">' + (useCert ? 'Copy Cert Link' : 'Copy Share Link') + '</button>' +
+            (useCert ? '' : '<button id="rsh-qr-copy-tok" style="padding:6px 10px;border-radius:8px;border:1px solid #2b3c54;background:#132035;color:#e6eef8;font-size:12px;font-weight:600;cursor:pointer;">Copy Token</button>') +
           '</div>' +
           '<div style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:#8ea1ba;word-break:break-all;">' + baseUrl + '</div>' +
         '</div>' +
@@ -854,11 +945,14 @@ LAN_SHARE_WIDGET_SCRIPT = """<script>
 
     el.querySelector('#rsh-qr-hide').onclick = function(){ state.collapsed = true; render(); };
     el.querySelector('#rsh-qr-copy-link').onclick = function(ev){ copyClip(shareUrl, ev.target, 'Link Copied!'); };
-    el.querySelector('#rsh-qr-copy-tok').onclick = function(ev){ copyClip(rawToken, ev.target, 'Token Copied!'); };
+    var tcopy = el.querySelector('#rsh-qr-copy-tok');
+    if (tcopy) tcopy.onclick = function(ev){ copyClip(rawToken, ev.target, 'Token Copied!'); };
     var bm = el.querySelector('#rsh-mode-mdns');
     var bi = el.querySelector('#rsh-mode-ip');
+    var bc = el.querySelector('#rsh-mode-cert');
     if (bm) bm.onclick = function(){ state.mode = 'mdns'; try { window.localStorage.setItem('roshi_lan_share_mode', 'mdns'); } catch (_) {} render(); };
     if (bi) bi.onclick = function(){ state.mode = 'ip'; try { window.localStorage.setItem('roshi_lan_share_mode', 'ip'); } catch (_) {} render(); };
+    if (bc) bc.onclick = function(){ state.mode = 'cert'; render(); };
   }
 
   function refreshShare() {
@@ -989,10 +1083,12 @@ def wrap_handler_with_lan_share(
                 st = get_state_fn(self) or {}
             except Exception:
                 st = {}
-            if not st.get("port"):
-                try:
-                    st["port"] = int(self.server.server_address[1])
-                except Exception:
+            try:
+                bound_port = int(self.server.server_address[1])
+                if bound_port > 0:
+                    st["port"] = bound_port
+            except Exception:
+                if not st.get("port"):
                     st["port"] = 0
             if not st.get("lan_ips"):
                 st["lan_ips"] = _detect_lan_ipv4s()

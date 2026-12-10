@@ -465,14 +465,41 @@ def verify_bearer_or_cookie(headers: Any, expected_bearer_token: str) -> bool:
     return verify_session_cookie_header(cookie_hdr, expected)
 
 
-def detect_mdns_hostname() -> str:
-    """Return clean RFC 6762 `<machine-name>.local` mDNS hostname (e.g. `codex-prime.local`)."""
+def detect_machine_slug() -> str:
+    """Return clean RFC 1123/6762 lowercase machine name prefix, e.g. `codex-prime`."""
     import re
     import socket
 
     raw = (socket.gethostname() or "").strip().split(".", 1)[0]
-    slug = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+    return re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+
+
+def detect_mdns_hostname(local_hostname: str = "") -> str:
+    """Return machine-prefixed mDNS hostname, e.g. `codex-prime.roshi.env.local` (or `codex-prime.local`)."""
+    slug = detect_machine_slug()
+    hn = (local_hostname or "").strip().lower().rstrip(".")
+    if hn:
+        if slug and not hn.startswith(f"{slug}."):
+            return f"{slug}.{hn}"
+        return hn
     return f"{slug}.local" if slug else ""
+
+
+def _is_local_port_80_active() -> bool:
+    """Quick 25ms loopback probe to see if Roshi Server Manager's port-80 hostname router is active."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.05)
+        return s.connect_ex(("127.0.0.1", 80)) == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
 
 
 def build_lan_share_payload(
@@ -484,18 +511,24 @@ def build_lan_share_payload(
     bearer_token: str,
     intranet_enabled: bool,
     mdns_hostname: str | None = None,
+    port_80_active: bool | None = None,
 ) -> dict[str, Any]:
     """Build loopback-only phone/intranet sharing payload with offline SVG QR codes & #pair= links.
 
-    Supports both mDNS (`http://<machine-name>.local:<port>/#pair=...`, default) and direct IP
-    (`http://<lan_ip>:<port>/#pair=...`) so users can pick mDNS or IP cleanly.
+    Supports both machine-prefixed mDNS (`http://<machine>.<canonical-hostname>/#pair=...`, default)
+    and direct LAN IP (`http://<lan_ip>:<port>/#pair=...`) so users can pick mDNS or IP cleanly.
     """
     tok = (bearer_token or "").strip()
     primary_ip = lan_ips[0] if lan_ips else ""
-    mdns_host = (mdns_hostname or "").strip().lower() or detect_mdns_hostname()
+    mdns_host = (mdns_hostname or "").strip().lower().rstrip(".") or detect_mdns_hostname(local_hostname)
     if mdns_host and not mdns_host.endswith(".local"):
         mdns_host = f"{mdns_host}.local"
-    mdns_base = f"http://{mdns_host}:{int(port)}/" if (mdns_host and int(port) > 0) else ""
+    has_p80 = _is_local_port_80_active() if port_80_active is None else bool(port_80_active)
+    if mdns_host:
+        # When Server Manager's port-80 reverse proxy is active, omit the port completely!
+        mdns_base = f"http://{mdns_host}/" if (has_p80 and local_hostname) else (f"http://{mdns_host}:{int(port)}/" if int(port) > 0 else f"http://{mdns_host}/")
+    else:
+        mdns_base = ""
     ip_base = f"http://{primary_ip}:{int(port)}/" if (primary_ip and int(port) > 0) else ""
     canonical_base = f"https://{local_hostname}/" if local_hostname else ""
     default_mode = "mdns" if mdns_base else "ip"

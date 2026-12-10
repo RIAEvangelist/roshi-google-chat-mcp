@@ -4800,6 +4800,27 @@ class HostingManager:
                 target_port = cfg.port
             target_host = bind_host or cfg.bind_host
             handler_cls = self._build_handler()
+            from .lan_share import wrap_handler_with_lan_share
+
+            def _lan_state(_h: Any) -> dict[str, Any]:
+                c = self.load_config()
+                mode_v = c.get("mode") if isinstance(c, dict) else getattr(c, "mode", "local_only")
+                req_v = c.get("require_auth", True) if isinstance(c, dict) else getattr(c, "require_auth", True)
+                tok_v = c.get("bearer_token", "") if isinstance(c, dict) else getattr(c, "bearer_token", "")
+                port_v = self._bound_port or (c.get("port") if isinstance(c, dict) else getattr(c, "port", target_port))
+                return {
+                    "intranet_enabled": str(mode_v or "local_only") == "intranet" or target_host in ("0.0.0.0", "::"),
+                    "require_auth": bool(req_v),
+                    "bearer_token": str(tok_v or "").strip(),
+                    "port": int(port_v or target_port),
+                }
+
+            handler_cls = wrap_handler_with_lan_share(
+                handler_cls,
+                service_name=SERVICE_NAME,
+                local_hostname=LOCAL_HOSTNAME,
+                get_state_fn=_lan_state,
+            )
             httpd = _SanctuaryHTTPServer((target_host, target_port), handler_cls)
             actual_host, actual_port = httpd.server_address[0], int(httpd.server_address[1])
             thread = threading.Thread(

@@ -111,13 +111,27 @@ def build_httpx_cookies(cookies: list[dict[str, Any]]) -> Any:
     return jar
 
 
+def _has_local_bridge_pairing() -> bool:
+    """Return True if local Server Manager shared auth shows at least one paired TWiN's Bridge extension."""
+    auth_path = _get_shared_dir() / "twin_bridge_auth.json"
+    if not auth_path.is_file():
+        return False
+    try:
+        raw = json.loads(auth_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return bool(raw.get("allowed_extension_ids"))
+    except Exception:
+        pass
+    return False
+
+
 def get_twin_bridge_status(
     *,
     browser_id: str | None = None,
     profile_directory: str | None = None,
     account_hint: str | None = None,
     mcp_id: str = "",
-    timeout: float = 0.8,
+    timeout: float = 4.0,
 ) -> dict[str, Any]:
     """Query Roshi Server Manager's TWiN's Bridge status (safe metadata only, never throws)."""
     port, _token = _load_bridge_auth()
@@ -132,14 +146,19 @@ def get_twin_bridge_status(
         params["mcp_id"] = mcp_id
     qs = f"?{urllib.parse.urlencode(params)}" if params else ""
     url = f"http://127.0.0.1:{port}/api/v1/twin-bridge/status{qs}"
-    req = urllib.request.Request(url, method="GET")
-    try:
-        with _loopback_opener().open(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
+    opener = _loopback_opener()
+    eff_timeout = max(0.2, float(timeout))
+    for attempt in range(2):
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with opener.open(req, timeout=eff_timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.15)
+                continue
     return {
         "server_manager_online": False,
         "extension_installed": False,
@@ -269,6 +288,15 @@ def ensure_twin_bridge_session(
         mcp_id=mcp_id,
     )
     if not st.get("server_manager_online"):
+        if (
+            raise_if_installed
+            and _has_local_bridge_pairing()
+            and not _cdp_fallback_forced_by_env(state_dir=state_dir, account=account_hint)
+        ):
+            raise TwinBridgeInstalledButUnavailableError(
+                "TWiN's Bridge is paired locally, but Roshi Server Manager did not answer "
+                "/api/v1/twin-bridge/status in time; refusing to fall back to Chrome remote debugging."
+            )
         return None
 
     eff_pdir = profile_directory or st.get("target_profile_directory") or None

@@ -700,3 +700,80 @@ def test_navigate_web_space_soft_refreshes_parked_tab_without_reload(tmp_path: P
     assert any("jump to bottom" in s for s in eval_scripts)
     parked_page.wait_for_timeout.assert_called_once_with(350)
 
+
+def test_get_twin_bridge_status_retries_transient_error_and_uses_safe_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import inspect
+    import io
+    import json as _json
+
+    sig = inspect.signature(twin_bridge_client.get_twin_bridge_status)
+    assert float(sig.parameters["timeout"].default) >= 3.0
+
+    shared = tmp_path / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "twin_bridge_auth.json").write_text(
+        _json.dumps({"port": 8790, "token": "t", "allowed_extension_ids": ["ext1"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TWIN_ROSHI_HOME", str(tmp_path))
+
+    seen_timeouts: list[float] = []
+
+    class _FakeResp:
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return _json.dumps({"server_manager_online": True, "sessions": []}).encode("utf-8")
+
+    class _FakeOpener:
+        def open(self, _req: Any, timeout: float = 0.0) -> _FakeResp:
+            seen_timeouts.append(float(timeout))
+            if len(seen_timeouts) == 1:
+                raise TimeoutError("simulated slow /status")
+            return _FakeResp()
+
+    with (
+        mock.patch.object(twin_bridge_client, "_loopback_opener", return_value=_FakeOpener()),
+        mock.patch.object(twin_bridge_client.time, "sleep"),
+    ):
+        st = twin_bridge_client.get_twin_bridge_status(mcp_id="roshi-google-chat-mcp")
+
+    assert st["server_manager_online"] is True
+    assert len(seen_timeouts) == 2
+    assert all(t >= 3.0 for t in seen_timeouts)
+
+
+def test_ensure_twin_bridge_session_raises_when_paired_locally_and_status_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as _json
+
+    shared = tmp_path / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "twin_bridge_auth.json").write_text(
+        _json.dumps({"port": 8790, "token": "t", "allowed_extension_ids": ["ext1"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TWIN_ROSHI_HOME", str(tmp_path))
+    monkeypatch.delenv("ROSHI_ALLOW_CDP_FALLBACK", raising=False)
+
+    with mock.patch.object(
+        twin_bridge_client,
+        "get_twin_bridge_status",
+        return_value={"server_manager_online": False, "extension_installed": False, "sessions": []},
+    ):
+        with pytest.raises(twin_bridge_client.TwinBridgeInstalledButUnavailableError):
+            twin_bridge_client.ensure_twin_bridge_session(
+                "https://chat.google.com/u/0/",
+                mcp_id="roshi-google-chat-mcp",
+                raise_if_installed=True,
+                state_dir=tmp_path / "gchat_state",
+            )
+
+

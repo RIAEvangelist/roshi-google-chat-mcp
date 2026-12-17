@@ -228,7 +228,7 @@ def _member_search_fields(member: dict[str, str]) -> dict[str, Any]:
     announcement = _normalize_token(member.get("announcement") or "")
     raw_text = _normalize_token(member.get("text") or "")
 
-    # Extract display name part from announcement ("JZ's Rowan, jzsrowan@gmail.com") if missing
+    # Extract display name part from announcement ("JZ's Rowan, rowan@example.com") if missing
     if not name and announcement:
         parts = [p.strip() for p in announcement.split(",") if p.strip()]
         if parts and parts[0] != email:

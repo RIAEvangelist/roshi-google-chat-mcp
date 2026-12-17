@@ -1,6 +1,6 @@
 {
   "name": "roshi-google-chat-mcp",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "The Buddha of Automated Communication — multi-account Google Chat MCP server and workflow skill: read, search, thread, sync into a SHA-256 FTS5 vault, export resumable archives, enforce lockable ignore/redaction policies, watch & automate replies/tasks, schedule sends, and post Cards v2.",
   "author": {
     "name": "RIAEvangelist (Brandon Nozaki Miller)",

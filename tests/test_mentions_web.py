@@ -18,8 +18,8 @@ from gchat_mcp.client import GoogleChatClient  # noqa: E402
 
 SAMPLE_MEMBERS = [
     {"email": "Everyone in this space", "name": "all", "announcement": "all, Everyone in this space", "text": "all Everyone in this space"},
-    {"email": "jzsrowan@gmail.com", "name": "JZ's Rowan", "announcement": "JZ's Rowan, jzsrowan@gmail.com", "text": "JZ's Rowan jzsrowan@gmail.com"},
-    {"email": "roshiskestrel@gmail.com", "name": "Roshi's Kestrel", "announcement": "Roshi's Kestrel, roshiskestrel@gmail.com", "text": "Roshi's Kestrel roshiskestrel@gmail.com"},
+    {"email": "rowan@example.com", "name": "JZ's Rowan", "announcement": "JZ's Rowan, rowan@example.com", "text": "JZ's Rowan rowan@example.com"},
+    {"email": "kestrel@example.com", "name": "Roshi's Kestrel", "announcement": "Roshi's Kestrel, kestrel@example.com", "text": "Roshi's Kestrel kestrel@example.com"},
     {"email": "FlashEvangelist@gmail.com", "name": "__", "announcement": "__, FlashEvangelist@gmail.com", "text": "__ FlashEvangelist@gmail.com"},
 ]
 
@@ -47,9 +47,9 @@ def test_resolve_mention_segments_longest_prefix_aliases_and_non_members(tmp_pat
     emails = [m["email"] for m in mentions]
     assert emails == [
         "FlashEvangelist@gmail.com",
-        "jzsrowan@gmail.com",
-        "jzsrowan@gmail.com",
-        "roshiskestrel@gmail.com",
+        "rowan@example.com",
+        "rowan@example.com",
+        "kestrel@example.com",
     ]
     # Plain non-member @PreCrisis stays coalesced in plain text
     plain_joined = "".join(s["text"] for s in segs if s["kind"] == "text")
@@ -200,7 +200,7 @@ def test_compose_message_with_native_mentions_inserts_chips_and_shifts_newlines(
 
     assert res["used_native_mentions"] is True
     assert res["chip_count"] == 2
-    assert [m["email"] for m in res["mentions"]] == ["jzsrowan@gmail.com", "roshiskestrel@gmail.com"]
+    assert [m["email"] for m in res["mentions"]] == ["rowan@example.com", "kestrel@example.com"]
     assert ("shift_enter", 8) in events
     # Leading ordinary space after each chip was trimmed so there are no double spaces
     assert ("insert", "and ") in events
@@ -278,7 +278,7 @@ def test_web_send_message_once_populates_mentions_when_native_used(tmp_path: Pat
         "used_native_mentions": True,
         "len": 20,
         "chip_count": 1,
-        "mentions": [{"raw": "@Rowan", "display_name": "JZ's Rowan", "email": "jzsrowan@gmail.com"}],
+        "mentions": [{"raw": "@Rowan", "display_name": "JZ's Rowan", "email": "rowan@example.com"}],
     }
     with mock.patch("gchat_mcp.client.compose_message_with_native_mentions", return_value=fake_compose):
         out = client._web_send_message_once(prof, "spaces/AAQAQYEuMFM", "Hi @Rowan!")
@@ -470,7 +470,7 @@ def test_extract_candidate_mentions_handles_mention_inside_bold() -> None:
     msg = mentions_web.normalize_web_markdown_bold("**Hey @Rowan** please check **@Kestrel**!")
     assert msg == "*Hey @Rowan* please check *@Kestrel*!"
     segs, mentions = mentions_web.resolve_mention_segments(msg, SAMPLE_MEMBERS)
-    assert [m["email"] for m in mentions] == ["jzsrowan@gmail.com", "roshiskestrel@gmail.com"]
+    assert [m["email"] for m in mentions] == ["rowan@example.com", "kestrel@example.com"]
     assert "".join(s["text"] for s in segs if s["kind"] == "text") == "*Hey * please check **!"
 
 

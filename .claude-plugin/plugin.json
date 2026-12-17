@@ -1,6 +1,6 @@
 {
   "name": "roshi-google-chat-mcp",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "The Buddha of Automated Communication — read, search, thread, sync, export, redact, watch, schedule, react, and send across Google Chat (Workspace REST API v1, zero-GCP Web Session, and Incoming Webhooks).",
   "author": {
     "name": "RIAEvangelist (Roshi)",

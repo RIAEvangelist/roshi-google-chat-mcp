@@ -21,7 +21,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-IDLE_CDP_DETACH_SECONDS = float(os.environ.get("ROSHI_CDP_IDLE_DETACH_SEC", "20"))
+_DEFAULT_IDLE_CDP_DETACH_SECONDS = float(os.environ.get("ROSHI_CDP_IDLE_DETACH_SEC", "20"))
+IDLE_CDP_DETACH_SECONDS = _DEFAULT_IDLE_CDP_DETACH_SECONDS
 
 from .auth import (
     CHAT_WEB_ORIGIN,
@@ -125,6 +126,17 @@ class PersistentCDPBridge:
         finally:
             os.environ.update(saved)
 
+    def _effective_idle_cdp_detach_seconds(self) -> float:
+        if IDLE_CDP_DETACH_SECONDS != _DEFAULT_IDLE_CDP_DETACH_SECONDS:
+            return float(IDLE_CDP_DETACH_SECONDS)
+        from .config_store import get_effective_float
+
+        return get_effective_float(
+            "cdp_idle_detach_sec",
+            state_dir=self._state_dir,
+            default=float(IDLE_CDP_DETACH_SECONDS),
+        )
+
     def _worker_loop(self) -> None:
         while True:
             if self._cdp_browser is not None:
@@ -132,7 +144,8 @@ class PersistentCDPBridge:
                     fn, done_ev, box = self._queue.get(timeout=0.05)
                 except queue.Empty:
                     idle_for = time.time() - (self._last_used_at or self._connected_at or time.time())
-                    if IDLE_CDP_DETACH_SECONDS > 0 and idle_for >= IDLE_CDP_DETACH_SECONDS:
+                    detach_sec = self._effective_idle_cdp_detach_seconds()
+                    if detach_sec > 0 and idle_for >= detach_sec:
                         self._teardown_on_worker()
                     else:
                         self._pump_playwright_on_worker()
@@ -347,6 +360,7 @@ class PersistentCDPBridge:
             mcp_id="roshi-google-chat-mcp",
             wake_if_closed=True,
             raise_if_installed=True,
+            state_dir=self._state_dir,
         )
         if sess is None:
             return False, None
@@ -357,9 +371,10 @@ class PersistentCDPBridge:
             browser_id=str(sess.get("browser") or browser_id),
             profile_directory=str(sess.get("profile_directory") or profile_directory or ""),
             account_hint=account_hint or "",
+            state_dir=self._state_dir,
         )
         if not tb_client.ping(timeout=3.0):
-            if _cdp_fallback_forced_by_env():
+            if _cdp_fallback_forced_by_env(state_dir=self._state_dir, account=account_hint):
                 return False, None
             raise TwinBridgeInstalledButUnavailableError(
                 "TWiN's Bridge session connected in Server Manager but did not answer ping within 3s; "
@@ -415,7 +430,7 @@ class PersistentCDPBridge:
             except TwinBridgeInstalledButUnavailableError:
                 raise
             except Exception as fresh_exc:
-                if _cdp_fallback_forced_by_env():
+                if _cdp_fallback_forced_by_env(state_dir=self._state_dir, account=account_hint):
                     return False, None
                 raise TwinBridgeInstalledButUnavailableError(
                     f"TWiN's Bridge is connected for {browser_id}, but could not open a healthy Google Chat tab "

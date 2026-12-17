@@ -15,9 +15,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-DEFAULT_STATE_DIR = Path(
-    os.environ.get("ROSHI_GCHAT_STATE_DIR") or (Path.home() / ".roshi-google-chat-mcp")
-)
+from .config_store import DEFAULT_STATE_DIR
+
 DEFAULT_POLICY_PATH = DEFAULT_STATE_DIR / "privacy_policy.json"
 
 
@@ -106,15 +105,9 @@ def _default_policy_dict() -> dict[str, Any]:
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+    from .config_store import atomic_write_json
+
+    atomic_write_json(path, data, indent=2, ensure_ascii=False, mode=0o600)
 
 
 def _glob_or_exact(pattern: str, candidate: str) -> bool:

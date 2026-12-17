@@ -455,14 +455,15 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(out_res["due_count"], 1)
         self.assertEqual(out_res["dispatched"][0]["status"], "sent")
 
-    def test_6_mcp_server_registers_all_37_tools(self) -> None:
+    def test_6_mcp_server_registers_all_38_tools(self) -> None:
         from gchat_mcp import server
 
         tools = server.mcp._tool_manager.list_tools()
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 37)
+        self.assertEqual(len(names), 38)
         for expected in (
             "chat_doctor",
+            "manage_config",
             "connect_account",
             "setup_oauth",
             "list_accounts",

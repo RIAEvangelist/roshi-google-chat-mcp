@@ -686,17 +686,29 @@ class GoogleChatClient:
         space: str,
         *,
         account: str | None = None,
-        max_messages: int = 500,
+        max_messages: int | None = None,
         download_media: bool = True,
         detect_remote_deletions: bool = True,
     ) -> dict[str, Any]:
         """Incrementally sync a Google Chat space into the SHA-256 SQLite FTS5 vault."""
+        from .config_store import get_effective_int
+
         profile = self.store.get_account(account)
+        effective_max = (
+            int(max_messages)
+            if max_messages is not None
+            else get_effective_int(
+                "sync_max_messages",
+                state_dir=self.store.state_dir,
+                account=profile.alias,
+                default=500,
+            )
+        )
         space_id = self._resolve_space_id(profile, space)
         sp_meta = self.vault.resolve_space(space_id, account=profile.alias)
         self.policy.ensure_space_allowed(sp_meta or space_id, account=profile.alias)
 
-        raw_msgs = self.fetch_messages_live(space_id, account=profile.alias, max_messages=max_messages)
+        raw_msgs = self.fetch_messages_live(space_id, account=profile.alias, max_messages=effective_max)
         added = 0
         edited = 0
         omitted = 0
@@ -791,15 +803,27 @@ class GoogleChatClient:
         *,
         account: str | None = None,
         all_accounts: bool = False,
-        max_messages_per_space: int = 250,
+        max_messages_per_space: int | None = None,
         download_media: bool = True,
         progress_cb: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        from .config_store import get_effective_int
+
         profiles = self.store.list_accounts() if all_accounts else [self.store.get_account(account)]
         results: list[dict[str, Any]] = []
         for prof in profiles:
             if self.policy.is_account_ignored(prof.alias, prof.email):
                 continue
+            effective_limit = (
+                int(max_messages_per_space)
+                if max_messages_per_space is not None
+                else get_effective_int(
+                    "sync_max_messages",
+                    state_dir=self.store.state_dir,
+                    account=prof.alias,
+                    default=250,
+                )
+            )
             if progress_cb:
                 try:
                     progress_cb(f"Syncing {prof.alias} ({prof.email or prof.mode})…")
@@ -809,7 +833,7 @@ class GoogleChatClient:
                 try:
                     web_results = self._web_sync_account(
                         prof,
-                        max_messages_per_space=max_messages_per_space,
+                        max_messages_per_space=effective_limit,
                         progress_cb=progress_cb,
                     )
                     results.extend(web_results)
@@ -832,7 +856,7 @@ class GoogleChatClient:
                         self.sync_space(
                             sp["space_id"],
                             account=prof.alias,
-                            max_messages=max_messages_per_space,
+                            max_messages=effective_limit,
                             download_media=download_media,
                         )
                     )

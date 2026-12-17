@@ -37,6 +37,7 @@ from .auth import (
     write_antigravity_oauth_auth_json,
 )
 from .client import GoogleChatClient, build_card_v2
+from .config_store import ConfigError, ConfigStore
 from .desktop_app import open_dashboard_window
 from .exporter import export_space as run_export_space
 from .exporter import resume_export as run_resume_export
@@ -117,9 +118,15 @@ def chat_doctor() -> dict[str, Any]:
 
     transcription_plugin = (Path.home() / ".gemini" / "config" / "plugins" / "roshi-transcription-mcp").exists()
 
+    try:
+        config_summary: dict[str, Any] = ConfigStore(state_dir=store.state_dir).show()
+    except ConfigError as exc:
+        config_summary = {"status": "error", "error": str(exc), "error_type": type(exc).__name__}
+
     return {
         "version": __version__,
         "state_dir": str(store.state_dir),
+        "config": config_summary,
         "browser_channel": channel,
         "browser_path": browser_path,
         "preferred_browser": get_preferred_browser(store.state_dir),
@@ -898,7 +905,7 @@ def sync_spaces(
     space: str | None = None,
     account: str | None = None,
     all_accounts: bool = False,
-    max_messages_per_space: int = 250,
+    max_messages_per_space: int | None = None,
     download_media: bool = True,
 ) -> dict[str, Any]:
     """Sync one space or all spaces into `~/RoshiGoogleChat/vault.db`."""
@@ -1757,6 +1764,47 @@ def open_dashboard(
     if browser:
         kwargs["browser"] = browser
     return open_dashboard_window(**kwargs)
+
+
+@mcp.tool(
+    title="Manage Google Chat Config",
+    description=(
+        "Inspect or update schema-versioned non-secret runtime settings in <state_dir>/config.json. "
+        "Supports actions: 'show' (resolved effective settings + source layer), 'set' (typed value, "
+        "or value=None to inherit parent), and 'reset' (clear override to inherit parent). "
+        "ROSHI_* environment variables remain top-layer overrides for backward compatibility."
+    ),
+    annotations=ToolAnnotations(
+        title="Manage Google Chat Config",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+def manage_config(
+    action: str = "show",
+    key: str | None = None,
+    value: Any = None,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """Read or update schema-versioned layered runtime config (zero secrets)."""
+    act = (action or "show").strip().lower()
+    cfg_store = ConfigStore(state_dir=store.state_dir)
+    try:
+        if act == "show":
+            return cfg_store.show(account=account)
+        if act == "set":
+            if not key:
+                raise ConfigError("key is required for action='set'")
+            return cfg_store.set_value(key, value, account=account)
+        if act == "reset":
+            if not key:
+                raise ConfigError("key is required for action='reset'")
+            return cfg_store.set_value(key, None, account=account)
+        raise ConfigError(f"Unsupported action {action!r}. Expected 'show', 'set', or 'reset'.")
+    except ConfigError as exc:
+        return _structured_tool_error(exc, action=act, key=key, account=account)
 
 
 @mcp.tool(

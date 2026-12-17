@@ -61,9 +61,9 @@ def _build_media_filename(msg: dict[str, Any], att: dict[str, Any], idx: int) ->
 
 
 def _write_manifest(path: Path, payload: dict[str, Any]) -> None:
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    from .config_store import atomic_write_json
+
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, mode=0o644)
 
 
 def _render_markdown(

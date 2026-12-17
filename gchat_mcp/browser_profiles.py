@@ -149,16 +149,10 @@ def load_shared_auth_preferences() -> dict[str, Any]:
 
 
 def save_shared_auth_preferences(prefs: dict[str, Any]) -> Path:
+    from .config_store import atomic_write_json
+
     p = get_shared_auth_prefs_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(prefs, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
-    if os.name != "nt":
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
+    atomic_write_json(p, prefs, indent=2, ensure_ascii=False, mode=0o600)
     return p
 
 

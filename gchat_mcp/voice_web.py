@@ -260,8 +260,11 @@ def _unwrap_cdp_eval_result(res: Any) -> Any:
 
 
 def bring_tab_to_front_if_allowed(page: Any, *, allow_focus: bool = False) -> bool:
-    """Dispatch CDP `Page.bringToFront` only when explicitly requested or enabled via `ROSHI_GCHAT_ALLOW_FOCUS_STEAL`."""
-    if not (allow_focus or _focus_steal_allowed_by_env()):
+    """Dispatch CDP `Page.bringToFront` only when explicitly requested or enabled via config/env."""
+    page_client = getattr(page, "client", None)
+    state_dir = getattr(page_client, "state_dir", None)
+    account = getattr(page_client, "account_hint", None) or None
+    if not (allow_focus or _focus_steal_allowed_by_env(state_dir=state_dir, account=account)):
         return False
     if not (hasattr(page, "client") and hasattr(page, "tab_id")):
         return False

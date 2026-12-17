@@ -242,12 +242,11 @@ def decrypt_json_secret(envelope: dict[str, Any], state_dir: Path = DEFAULT_STAT
 
 def write_encrypted_json(path: Path, payload: Any, state_dir: Path = DEFAULT_STATE_DIR) -> str:
     """Encrypt and atomically write a secret payload to disk. Returns the scheme used."""
+    from .config_store import atomic_write_json
+
     _ensure_private_dir(path.parent)
     envelope = encrypt_json_secret(payload, state_dir=state_dir)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
-    _tighten_permissions(tmp)
-    os.replace(tmp, path)
+    atomic_write_json(path, envelope, indent=2, ensure_ascii=True, mode=0o600)
     _tighten_permissions(path)
     return str(envelope["scheme"])
 

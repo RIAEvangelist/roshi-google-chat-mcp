@@ -96,15 +96,9 @@ def resolve_state_dir(state_dir: Path | str | None = None) -> Path:
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+    from .config_store import atomic_write_json
+
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, mode=0o600)
 
 
 def _slugify(value: str) -> str:

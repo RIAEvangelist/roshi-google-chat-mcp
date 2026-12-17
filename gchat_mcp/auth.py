@@ -161,15 +161,9 @@ def _now_iso() -> str:
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+    from .config_store import atomic_write_json
+
+    atomic_write_json(path, data, indent=2, ensure_ascii=False, mode=0o600)
 
 
 def _b64url(data: bytes) -> str:
@@ -839,10 +833,9 @@ def detect_installed_browsers() -> list[dict[str, Any]]:
 
 
 def _resolve_prefs_state_dir(state_dir: Path | str | None = None) -> Path:
-    if state_dir is not None:
-        return Path(state_dir).expanduser()
-    env_dir = (os.environ.get("ROSHI_GCHAT_STATE_DIR") or "").strip()
-    return Path(env_dir).expanduser() if env_dir else DEFAULT_STATE_DIR
+    from .config_store import resolve_state_dir
+
+    return resolve_state_dir(state_dir)
 
 
 def load_auth_preferences(state_dir: Path | str | None = None) -> dict[str, Any]:
@@ -857,9 +850,19 @@ def load_auth_preferences(state_dir: Path | str | None = None) -> dict[str, Any]
     return {}
 
 
-def get_preferred_browser(state_dir: Path | str | None = None) -> str | None:
+def get_preferred_browser(
+    state_dir: Path | str | None = None,
+    *,
+    account: str | None = None,
+) -> str | None:
     """Return the user's saved preferred sign-in browser id (e.g. 'chrome', 'msedge', 'brave', 'firefox')."""
-    val = str(load_auth_preferences(state_dir).get("preferred_browser") or "").strip()
+    from .config_store import get_effective_value
+
+    sdir = _resolve_prefs_state_dir(state_dir)
+    cfg_val = get_effective_value("preferred_browser", state_dir=sdir, account=account)
+    if isinstance(cfg_val, str) and cfg_val.strip():
+        return cfg_val.strip()
+    val = str(load_auth_preferences(sdir).get("preferred_browser") or "").strip()
     return val or None
 
 
@@ -1249,7 +1252,18 @@ class AccountStore:
         return out
 
     def _resolve_default_alias(self, raw: dict[str, Any]) -> str | None:
+        from .config_store import get_effective_value
+
         accounts = raw.get("accounts", {})
+        cfg_default = get_effective_value("default_account", state_dir=self.state_dir)
+        if isinstance(cfg_default, str) and cfg_default.strip():
+            cand = cfg_default.strip()
+            if cand in accounts:
+                return cand
+            cand_low = cand.lower()
+            for alias, info in accounts.items():
+                if alias.lower() == cand_low or str(info.get("email") or "").strip().lower() == cand_low:
+                    return str(alias)
         default = raw.get("default_account")
         if default and default in accounts:
             return str(default)

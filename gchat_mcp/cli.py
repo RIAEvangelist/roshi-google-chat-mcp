@@ -39,6 +39,7 @@ from .auth import (
     write_antigravity_oauth_auth_json,
 )
 from .client import GoogleChatClient
+from .config_store import ConfigError, ConfigStore
 from .desktop_app import install_local_desktop_app, open_dashboard_window
 from .exporter import export_space, resume_export
 from .hosting import DEFAULT_MCP_HTTP_PORT, DEFAULT_PORT, get_hosting_manager
@@ -130,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--space", default=None)
     p_sync.add_argument("--account", default=None)
     p_sync.add_argument("--all", action="store_true", dest="all_accounts")
-    p_sync.add_argument("--max-messages", type=int, default=250)
+    p_sync.add_argument("--max-messages", type=int, default=None)
     p_sync.add_argument("--no-media", action="store_true")
 
     # import-takeout
@@ -263,6 +264,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_term.add_argument("term")
     p_term.add_argument("--replacement", default="[REDACTED]")
     p_term.add_argument("--whole-word", action="store_true")
+
+    # config (schema-versioned layered runtime settings)
+    p_cfg = sub.add_parser("config", help="Inspect or update schema-versioned runtime settings (zero secrets)")
+    cfg_sub = p_cfg.add_subparsers(dest="cfg_cmd", required=True)
+    p_cshow = cfg_sub.add_parser("show", help="Show effective settings and source layer (default/workspace/account/env)")
+    p_cshow.add_argument("--account", default=None, help="Optional account alias to inspect account-scoped overrides")
+    p_cset = cfg_sub.add_parser("set", help="Set a typed setting (pass null to reset/inherit from parent layer)")
+    p_cset.add_argument("key", help="Setting key (e.g. allow_focus_steal, allow_cdp_fallback, sync_max_messages)")
+    p_cset.add_argument("value", help="JSON value (true, false, null, 250, chrome)")
+    p_cset.add_argument("--account", default=None, help="Optional account alias for per-account override")
+    p_creset = cfg_sub.add_parser("reset", help="Clear an override so the key inherits from its parent layer")
+    p_creset.add_argument("key", help="Setting key to reset")
+    p_creset.add_argument("--account", default=None, help="Optional account alias override to reset")
 
     # watch
     p_w = sub.add_parser("watch", help="Run watch rules or scheduled outbox")
@@ -626,6 +640,25 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(policy.disable_redaction_preset(args.preset, allow_when_locked=True))
         elif args.pol_cmd == "redact-term":
             _print_json(policy.add_redaction_term(args.term, replacement=args.replacement, whole_word=args.whole_word))
+        return 0
+
+    if args.cmd == "config":
+        cfg_store = ConfigStore()
+        try:
+            if args.cfg_cmd == "show":
+                _print_json(cfg_store.show(account=args.account))
+            elif args.cfg_cmd == "set":
+                raw_val = args.value
+                try:
+                    parsed_val = json.loads(raw_val)
+                except json.JSONDecodeError:
+                    parsed_val = raw_val
+                _print_json(cfg_store.set_value(args.key, parsed_val, account=args.account))
+            elif args.cfg_cmd == "reset":
+                _print_json(cfg_store.set_value(args.key, None, account=args.account))
+        except ConfigError as exc:
+            _print_json({"status": "error", "error": str(exc), "error_type": type(exc).__name__})
+            return 2
         return 0
 
     if args.cmd == "watch":

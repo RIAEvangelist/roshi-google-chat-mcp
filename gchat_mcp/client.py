@@ -1899,6 +1899,73 @@ class GoogleChatClient:
             pass
         return False
 
+    _GENERIC_WEB_SPACE_LABELS = frozenset(
+        {"go back", "active", "away", "unread", "do not disturb", "back", "chat"}
+    )
+
+    @staticmethod
+    def _soft_refresh_parked_web_space(page: Any) -> bool:
+        """Gently scroll a parked Google Chat tab to bottom without reload or focus steal.
+
+        Returns True when a Jump-to-bottom control was clicked or the message scroller
+        actually moved downward, signaling that new DOM items may have rendered.
+        """
+        try:
+            res = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el || el.offsetParent === null) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
+                    const jumpBtn = buttons.find((el) => {
+                        if (!isVisible(el)) return false;
+                        const label = (
+                            (el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '')
+                        ).toLowerCase();
+                        return (
+                            label.includes('jump to bottom')
+                            || label.includes('scroll to bottom')
+                            || label.includes('new messages')
+                        );
+                    });
+                    if (jumpBtn && typeof jumpBtn.click === 'function') {
+                        jumpBtn.click();
+                        return {moved: true, method: 'jump_button'};
+                    }
+
+                    const root = document.querySelector('main, [role="main"]') || document.body;
+                    if (!root) return {moved: false, method: 'none'};
+
+                    let best = null;
+                    let bestHeight = 0;
+                    const candidates = [root, ...Array.from(root.querySelectorAll('div, section, [role="list"]'))];
+                    for (const el of candidates) {
+                        const gap = (el.scrollHeight || 0) - (el.clientHeight || 0);
+                        if (gap > 40 && el.clientHeight > 120 && el.scrollHeight > bestHeight) {
+                            best = el;
+                            bestHeight = el.scrollHeight;
+                        }
+                    }
+                    if (!best) return {moved: false, method: 'no_scroller'};
+
+                    const before = best.scrollTop || 0;
+                    const target = Math.max(0, best.scrollHeight - best.clientHeight);
+                    if (target - before > 8) {
+                        best.scrollTop = best.scrollHeight;
+                        return {moved: true, method: 'scroll_bottom'};
+                    }
+                    return {moved: false, method: 'already_at_bottom'};
+                }"""
+            )
+            moved = isinstance(res, dict) and bool(res.get("moved"))
+            if moved:
+                page.wait_for_timeout(350)
+            return moved
+        except Exception:
+            return False
+
     def _navigate_web_space(
         self,
         page: Any,
@@ -1910,6 +1977,7 @@ class GoogleChatClient:
     ) -> None:
         slug = space_id.replace("spaces/", "").strip()
         if slug and slug in self._current_page_href(page):
+            self._soft_refresh_parked_web_space(page)
             return
 
         group_candidates = [g for g in (web_group_id, f"space/{slug}", f"dm/{slug}", f"room/{slug}") if g]
@@ -2091,6 +2159,141 @@ class GoogleChatClient:
             ),
         )
 
+    def _vaulted_web_spaces(
+        self,
+        profile: AccountProfile,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Load known non-ignored vaulted spaces with preserved web routing metadata."""
+        rows = self.vault.list_spaces(account=profile.alias, limit=max(1, int(limit)))
+        vault_spaces: list[dict[str, Any]] = []
+        for row in rows:
+            sid = str(row.get("space_id") or "").strip()
+            if not sid:
+                continue
+            raw_meta: dict[str, Any] = {}
+            if isinstance(row.get("raw_json"), str):
+                try:
+                    raw_meta = json.loads(row["raw_json"])
+                except Exception:
+                    raw_meta = {}
+            sp_type = str(row.get("space_type") or raw_meta.get("space_type") or "SPACE")
+            slug = sid.replace("spaces/", "").strip()
+            default_gid = f"{'dm' if sp_type == 'DIRECT_MESSAGE' else 'space'}/{slug}"
+            entry = {
+                "space_id": sid,
+                "web_group_id": str(raw_meta.get("web_group_id") or default_gid),
+                "display_name": str(row.get("display_name") or sid),
+                "space_type": sp_type,
+            }
+            if not self.policy.is_space_ignored(entry):
+                vault_spaces.append(entry)
+        return vault_spaces
+
+    def _merge_vaulted_web_spaces(
+        self,
+        live_spaces: list[dict[str, Any]],
+        vault_spaces: list[dict[str, Any]],
+        *,
+        max_spaces: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Merge live DOM-scraped spaces with known vaulted spaces.
+
+        Preserves real vaulted display names when narrow/responsive layouts expose
+        generic UI chrome labels (e.g. 'Go back', 'Active', 'Away'), and appends
+        known vaulted spaces hidden by a collapsed sidebar.
+        """
+        vault_by_id = {sp["space_id"]: sp for sp in vault_spaces}
+        merged: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        for sp in live_spaces:
+            sid = str(sp.get("space_id") or "").strip()
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            item = dict(sp)
+            known = vault_by_id.get(sid)
+            if known:
+                live_name = str(item.get("display_name") or "").strip()
+                known_name = str(known.get("display_name") or "").strip()
+                if (
+                    (not live_name or live_name.lower() in self._GENERIC_WEB_SPACE_LABELS)
+                    and known_name
+                    and known_name.lower() not in self._GENERIC_WEB_SPACE_LABELS
+                ):
+                    item["display_name"] = known_name
+                if not item.get("web_group_id") and known.get("web_group_id"):
+                    item["web_group_id"] = known["web_group_id"]
+                if not item.get("space_type") and known.get("space_type"):
+                    item["space_type"] = known["space_type"]
+            merged.append(item)
+
+        for known in vault_spaces:
+            sid = known["space_id"]
+            if sid not in seen:
+                seen.add(sid)
+                merged.append(dict(known))
+
+        if max_spaces is not None:
+            return merged[: max(1, int(max_spaces))]
+        return merged
+
+    def _collect_web_spaces_for_account(
+        self,
+        context: Any,
+        page: Any,
+        profile: AccountProfile,
+        *,
+        from_live_browser: bool,
+        max_spaces: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Discover live Google Chat spaces safely and merge with known vaulted spaces.
+
+        When the Chrome window is narrow (collapsed sidebar showing 'Go back'),
+        `_extract_web_spaces` may see only the active space. We only attempt a
+        `force_home=True` reload when the tab has no unsaved composer/voice draft
+        state, and we always merge known vaulted spaces so none are skipped.
+        """
+        live_spaces = self._extract_web_spaces(page)
+        vault_limit = max(50, int(max_spaces) * 2) if max_spaces is not None else 100
+        vault_spaces = self._vaulted_web_spaces(profile, limit=vault_limit)
+
+        has_generic_label = any(
+            str(sp.get("display_name") or "").strip().lower() in self._GENERIC_WEB_SPACE_LABELS
+            for sp in live_spaces
+        )
+        sidebar_looks_collapsed = (
+            (not live_spaces)
+            or (len(live_spaces) <= 1 and len(vault_spaces) > len(live_spaces))
+            or (len(live_spaces) <= 1 and has_generic_label)
+        )
+
+        if sidebar_looks_collapsed and not self._has_unsaved_chat_state(page):
+            try:
+                self._ensure_chat_loaded(
+                    context,
+                    page,
+                    profile,
+                    force_home=True,
+                    from_live_browser=from_live_browser,
+                )
+                refreshed = self._extract_web_spaces(page)
+                if refreshed:
+                    live_spaces = refreshed
+            except WebSessionExpiredError:
+                raise
+            except Exception:
+                if not live_spaces and not vault_spaces:
+                    raise
+
+        return self._merge_vaulted_web_spaces(
+            live_spaces,
+            vault_spaces,
+            max_spaces=max_spaces,
+        )
+
     def _web_sync_account_once(
         self,
         profile: AccountProfile,
@@ -2115,11 +2318,13 @@ class GoogleChatClient:
         def _op(context: Any, page: Any, transport: str) -> list[dict[str, Any]]:
             from_live = transport in ("twin_bridge", "live_browser_cdp")
             self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
-            spaces = self._extract_web_spaces(page)
-            if not spaces:
-                self._ensure_chat_loaded(context, page, profile, force_home=True, from_live_browser=from_live)
-                spaces = self._extract_web_spaces(page)
-            spaces = spaces[: max(1, int(max_spaces))]
+            spaces = self._collect_web_spaces_for_account(
+                context,
+                page,
+                profile,
+                from_live_browser=from_live,
+                max_spaces=max_spaces,
+            )
             results: list[dict[str, Any]] = []
             for idx, sp in enumerate(spaces, 1):
                 if self.policy.is_space_ignored(sp):
@@ -2250,10 +2455,12 @@ class GoogleChatClient:
         def _op(context: Any, page: Any, transport: str) -> list[dict[str, Any]]:
             from_live = transport in ("twin_bridge", "live_browser_cdp")
             self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
-            spaces = self._extract_web_spaces(page)
-            if not spaces:
-                self._ensure_chat_loaded(context, page, profile, force_home=True, from_live_browser=from_live)
-                spaces = self._extract_web_spaces(page)
+            spaces = self._collect_web_spaces_for_account(
+                context,
+                page,
+                profile,
+                from_live_browser=from_live,
+            )
             self._persist_context_cookies(context, profile)
             return spaces
 

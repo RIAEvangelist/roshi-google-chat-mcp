@@ -535,3 +535,168 @@ def test_twin_bridge_focus_safe_defaults_and_opt_in_overrides(monkeypatch: pytes
         dispatched.clear()
         client.ensure_tab("https://chat.google.com/u/0/")
         assert dispatched[-1][1]["activate"] is True
+
+
+def test_web_sync_merges_vaulted_spaces_and_preserves_names_on_collapsed_sidebar(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="lanternweft",
+            mode="web",
+            email="ai.lanternweft@gmail.com",
+            extra={"auth_source": "live_browser_cdp", "browser": "chrome"},
+        ),
+        make_default=True,
+    )
+
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/DM_ERICH", "web_group_id": "dm/DM_ERICH", "display_name": "Erich", "space_type": "DIRECT_MESSAGE"},
+        account_email=prof.email,
+    )
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/DM_KIT", "web_group_id": "dm/DM_KIT", "display_name": "Roshi's Kit", "space_type": "DIRECT_MESSAGE"},
+        account_email=prof.email,
+    )
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/TWIN", "web_group_id": "space/TWIN", "display_name": "TWiN", "space_type": "SPACE"},
+        account_email=prof.email,
+    )
+
+    fake_page = mock.MagicMock()
+    fake_page.url = "https://chat.google.com/u/0/app/dm/DM_ERICH"
+    fake_ctx = mock.MagicMock()
+    fake_ctx.cookies.return_value = [{"name": "SAPISID", "value": "live-sapisid", "domain": ".google.com", "path": "/"}]
+    mock_bridge = mock.MagicMock()
+    mock_bridge.run_on_live_tab.side_effect = lambda _b, cb, **_kw: cb(fake_ctx, fake_page, "twin_bridge")
+
+    client = GoogleChatClient(
+        store=store,
+        policy=pol,
+        vault=chat_vault,
+        cdp_bridge=mock_bridge,
+        allow_daemon_proxy=False,
+    )
+
+    collapsed_dom = [
+        {
+            "space_id": "spaces/DM_ERICH",
+            "web_group_id": "dm/DM_ERICH",
+            "display_name": "Go back",
+            "space_type": "DIRECT_MESSAGE",
+        }
+    ]
+    ensured_force_home: list[bool] = []
+    navigated: list[str] = []
+
+    def _fake_ensure(_ctx: Any, _pg: Any, _prof: Any, *, force_home: bool = False, **_kw: Any) -> None:
+        ensured_force_home.append(force_home)
+
+    with (
+        mock.patch.object(client, "_ensure_chat_loaded", side_effect=_fake_ensure),
+        mock.patch.object(client, "_extract_web_spaces", return_value=collapsed_dom),
+        mock.patch.object(client, "_has_unsaved_chat_state", return_value=False),
+        mock.patch.object(client, "_navigate_web_space", side_effect=lambda _pg, _pr, sid, **_kw: navigated.append(sid)),
+        mock.patch.object(client, "_extract_web_messages", return_value=[]),
+        mock.patch.object(client, "_persist_context_cookies"),
+    ):
+        results = client._web_sync_account_once(prof, max_spaces=30, max_messages_per_space=25)
+
+    assert True in ensured_force_home
+    assert set(navigated) == {"spaces/DM_ERICH", "spaces/DM_KIT", "spaces/TWIN"}
+    by_id = {r["space_id"]: r for r in results}
+    assert by_id["spaces/DM_ERICH"]["display_name"] == "Erich"
+    assert by_id["spaces/DM_KIT"]["display_name"] == "Roshi's Kit"
+    assert by_id["spaces/TWIN"]["display_name"] == "TWiN"
+
+
+def test_web_sync_skips_force_home_when_tab_has_unsaved_draft_state(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="lanternweft",
+            mode="web",
+            email="ai.lanternweft@gmail.com",
+            extra={"auth_source": "live_browser_cdp", "browser": "chrome"},
+        ),
+        make_default=True,
+    )
+
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/DM_ERICH", "web_group_id": "dm/DM_ERICH", "display_name": "Erich", "space_type": "DIRECT_MESSAGE"},
+        account_email=prof.email,
+    )
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/TWIN", "web_group_id": "space/TWIN", "display_name": "TWiN", "space_type": "SPACE"},
+        account_email=prof.email,
+    )
+
+    fake_page = mock.MagicMock()
+    fake_ctx = mock.MagicMock()
+    mock_bridge = mock.MagicMock()
+    mock_bridge.run_on_live_tab.side_effect = lambda _b, cb, **_kw: cb(fake_ctx, fake_page, "twin_bridge")
+
+    client = GoogleChatClient(
+        store=store,
+        policy=pol,
+        vault=chat_vault,
+        cdp_bridge=mock_bridge,
+        allow_daemon_proxy=False,
+    )
+
+    ensured_force_home: list[bool] = []
+
+    def _fake_ensure(_ctx: Any, _pg: Any, _prof: Any, *, force_home: bool = False, **_kw: Any) -> None:
+        ensured_force_home.append(force_home)
+
+    with (
+        mock.patch.object(client, "_ensure_chat_loaded", side_effect=_fake_ensure),
+        mock.patch.object(client, "_extract_web_spaces", return_value=[]),
+        mock.patch.object(client, "_has_unsaved_chat_state", return_value=True),
+        mock.patch.object(client, "_persist_context_cookies"),
+    ):
+        listed = client._web_list_spaces_once(prof)
+
+    assert ensured_force_home == [False]
+    assert {sp["space_id"] for sp in listed} == {"spaces/DM_ERICH", "spaces/TWIN"}
+
+
+def test_navigate_web_space_soft_refreshes_parked_tab_without_reload(tmp_path: Path) -> None:
+    store = auth.AccountStore(state_dir=tmp_path / "state")
+    pol = policy.PrivacyPolicy(path=tmp_path / "state" / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=tmp_path / "vault", policy=pol)
+    prof = auth.AccountProfile(alias="lanternweft", mode="web", email="ai.lanternweft@gmail.com")
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, allow_daemon_proxy=False)
+
+    parked_page = mock.MagicMock()
+    eval_scripts: list[str] = []
+
+    def _eval(script: str, _arg: Any = None) -> Any:
+        s = str(script)
+        eval_scripts.append(s)
+        if "location.href" in s:
+            return "https://chat.google.com/u/0/app/dm/DM_ERICH"
+        if "jump to bottom" in s:
+            return {"moved": True, "method": "scroll_bottom"}
+        return None
+
+    parked_page.evaluate.side_effect = _eval
+    client._navigate_web_space(parked_page, prof, "spaces/DM_ERICH")
+
+    parked_page.goto.assert_not_called()
+    parked_page.reload.assert_not_called()
+    assert any("jump to bottom" in s for s in eval_scripts)
+    parked_page.wait_for_timeout.assert_called_once_with(350)
+

@@ -701,13 +701,40 @@ class TwinBridgeClient:
             for stale_tid in unresponsive_inactive_tids:
                 if stale_tid == new_tid:
                     continue
-                try:
-                    self.dispatch("tabs.close", {"tabId": stale_tid})
-                except Exception:
-                    pass
+                self.close_tab_safely(stale_tid)
         ctx = TwinBridgeContext(self)
         page = TwinBridgePage(self, new_tid, initial_url=str(tab.get("url") or target_url))
         return ctx, page, opened_new
+
+    def close_tab_safely(self, tab_id: int, *, timeout: float = 5.0) -> bool:
+        """Close a Bridge tab with a short timeout, falling back to CDP Target.closeTarget if wedged."""
+        tid = int(tab_id)
+        try:
+            self.dispatch("tabs.close", {"tabId": tid}, timeout=timeout)
+            return True
+        except Exception:
+            pass
+        try:
+            info = self.dispatch(
+                "cdp.command",
+                {"tabId": tid, "method": "Target.getTargetInfo"},
+                timeout=4.0,
+            )
+            target_id = str(((info or {}).get("result") or {}).get("targetInfo", {}).get("targetId") or "").strip()
+            if target_id:
+                try:
+                    self.dispatch(
+                        "cdp.command",
+                        {"tabId": tid, "method": "Target.closeTarget", "params": {"targetId": target_id}},
+                        timeout=4.0,
+                    )
+                except Exception as exc:
+                    if "detached" not in str(exc).lower() and "no tab" not in str(exc).lower():
+                        return False
+                return True
+        except Exception:
+            pass
+        return False
 
 
 def _js_call_expression(script_or_fn: str, arg: Any = None) -> str:
@@ -992,9 +1019,9 @@ class TwinBridgePage:
         except Exception:
             return False
 
-    def clear_indicator(self) -> bool:
+    def clear_indicator(self, *, timeout: float = 4.0) -> bool:
         try:
-            self.client.dispatch("indicator.clear", {"tabId": self.tab_id})
+            self.client.dispatch("indicator.clear", {"tabId": self.tab_id}, timeout=timeout)
             return True
         except Exception:
             return False
@@ -1019,7 +1046,7 @@ class TwinBridgePage:
             return
         self._closed = True
         try:
-            self.client.dispatch("tabs.close", {"tabId": self.tab_id})
+            self.client.close_tab_safely(self.tab_id)
         except Exception:
             pass
 

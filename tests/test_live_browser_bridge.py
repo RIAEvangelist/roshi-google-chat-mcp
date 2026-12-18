@@ -893,3 +893,29 @@ def test_ensure_twin_bridge_session_raises_when_paired_locally_and_status_offlin
             )
 
 
+def test_close_tab_safely_falls_back_to_cdp_target_close_on_hung_tabs_close() -> None:
+    client = twin_bridge_client.TwinBridgeClient(mcp_id="test", session_id="s1")
+    dispatched: list[tuple[str, dict[str, Any]]] = []
+
+    def _dispatch(action: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        p = dict(params or {})
+        dispatched.append((action, p))
+        if action == "tabs.close":
+            raise RuntimeError("TWiN's Bridge timed out waiting for 'tabs.close' after 5s.")
+        if action == "cdp.command" and p.get("method") == "Target.getTargetInfo":
+            return {"result": {"targetInfo": {"targetId": "TARGET-501"}}}
+        if action == "cdp.command" and p.get("method") == "Target.closeTarget":
+            raise RuntimeError("Detached while handling command.")
+        raise AssertionError(f"Unexpected dispatch: {action} {p}")
+
+    page = twin_bridge_client.TwinBridgePage(client, 501, initial_url="https://chat.google.com/u/0/app/home")
+    with mock.patch.object(client, "dispatch", side_effect=_dispatch):
+        page.close()
+
+    assert page.is_closed() is True
+    assert any(
+        a == "cdp.command" and p.get("method") == "Target.closeTarget" and p.get("params", {}).get("targetId") == "TARGET-501"
+        for a, p in dispatched
+    )
+
+

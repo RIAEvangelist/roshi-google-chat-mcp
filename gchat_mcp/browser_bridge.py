@@ -61,6 +61,26 @@ def _is_tab_wedged_error(exc: Exception) -> bool:
     )
 
 
+def _close_tb_page_safely(page_obj: Any, *, replacement: Any = None) -> None:
+    """Clear any agent indicator and close a wedged/replaced TWiN's Bridge tab without raising."""
+    if page_obj is None:
+        return
+    old_tid = int(getattr(page_obj, "tab_id", 0) or 0)
+    new_tid = int(getattr(replacement, "tab_id", 0) or 0)
+    if old_tid > 0 and new_tid > 0 and old_tid == new_tid:
+        return
+    try:
+        clear_agent_control_indicator(page_obj)
+    except Exception:
+        pass
+    try:
+        close_fn = getattr(page_obj, "close", None)
+        if callable(close_fn):
+            close_fn()
+    except Exception:
+        pass
+
+
 class PersistentCDPBridge:
     """Single-thread persistent Playwright CDP + TWiN's Bridge session broker."""
 
@@ -383,8 +403,10 @@ class PersistentCDPBridge:
 
         excluded_tab_ids: set[int] = set()
         match_prefixes = [f"{CHAT_WEB_ORIGIN}/", "https://mail.google.com/chat"]
+        stale_cached_page: Any = None
 
         def _acquire_tab(*, force_new: bool = False) -> tuple[Any, Any, bool]:
+            nonlocal stale_cached_page
             if (
                 not force_new
                 and self._tb_page is not None
@@ -399,6 +421,7 @@ class PersistentCDPBridge:
                         return self._tb_ctx, self._tb_page, False
                     if cached_tid > 0:
                         excluded_tab_ids.add(cached_tid)
+                stale_cached_page = self._tb_page
                 self._tb_page = None
                 self._tb_ctx = None
 
@@ -407,6 +430,7 @@ class PersistentCDPBridge:
                 "activate": False,
                 "service_name": "Roshi Chat",
                 "status_text": status_text,
+                "close_wedged_tabs": True,
             }
             if excluded_tab_ids:
                 open_kwargs["exclude_tab_ids"] = excluded_tab_ids
@@ -437,6 +461,10 @@ class PersistentCDPBridge:
                     f"({fresh_exc or first_open_exc}); refusing to fall back to Chrome's remote debugging prompt."
                 ) from fresh_exc
 
+        if stale_cached_page is not None:
+            _close_tb_page_safely(stale_cached_page, replacement=tb_page)
+            stale_cached_page = None
+
         self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
         self._tb_ctx = tb_ctx
         self._tb_page = tb_page
@@ -452,18 +480,32 @@ class PersistentCDPBridge:
             return True, result
         except Exception as cb_exc:
             if allow_fresh_tab_retry and not opened_new and _is_tab_wedged_error(cb_exc):
-                bad_tid = int(getattr(tb_page, "tab_id", 0) or 0)
+                bad_page = tb_page
+                bad_tid = int(getattr(bad_page, "tab_id", 0) or 0)
                 if bad_tid > 0:
                     excluded_tab_ids.add(bad_tid)
                 self._tb_page = None
                 self._tb_ctx = None
-                tb_ctx, tb_page, _ = _acquire_tab(force_new=True)
+                tb_ctx, tb_page, retry_opened_new = _acquire_tab(force_new=True)
+                # Close the wedged tab only after the replacement tab is open so Chrome never closes the window.
+                _close_tb_page_safely(bad_page, replacement=tb_page)
                 self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
                 self._tb_ctx = tb_ctx
                 self._tb_page = tb_page
                 set_agent_control_indicator(tb_page, status_text, mode="active")
-                result = callback(tb_ctx, tb_page, "twin_bridge")
-                return True, result
+                try:
+                    result = callback(tb_ctx, tb_page, "twin_bridge")
+                    return True, result
+                except Exception:
+                    if retry_opened_new:
+                        self._tb_page = None
+                        self._tb_ctx = None
+                        _close_tb_page_safely(tb_page)
+                    raise
+            if opened_new and _is_tab_wedged_error(cb_exc):
+                self._tb_page = None
+                self._tb_ctx = None
+                _close_tb_page_safely(tb_page)
             raise
         finally:
             try:

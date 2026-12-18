@@ -616,6 +616,7 @@ class TwinBridgeClient:
         exclude_tab_ids: list[int] | set[int] | None = None,
         force_new: bool = False,
         probe_timeout: float = 3.5,
+        close_wedged_tabs: bool = False,
     ) -> tuple["TwinBridgeContext", "TwinBridgePage", bool]:
         effective_activate = bool(
             activate
@@ -632,6 +633,7 @@ class TwinBridgeClient:
             for p in (match_prefixes or [target_url.split("#")[0].split("?")[0]])
             if str(p).strip()
         ]
+        unresponsive_inactive_tids: list[int] = []
 
         if not force_new:
             try:
@@ -679,6 +681,8 @@ class TwinBridgeClient:
                     page = TwinBridgePage(self, tid, initial_url=str(cand.get("url") or target_url))
                     return ctx, page, False
                 excluded.add(tid)
+                if not bool(cand.get("active")):
+                    unresponsive_inactive_tids.append(tid)
 
             # Every existing matching tab was wedged/unresponsive (or none existed): open a clean new tab!
             if candidates:
@@ -692,8 +696,17 @@ class TwinBridgeClient:
             exclude_tab_ids=excluded or None,
             force_new=force_new,
         )
+        new_tid = int(tab["id"])
+        if close_wedged_tabs and opened_new and unresponsive_inactive_tids:
+            for stale_tid in unresponsive_inactive_tids:
+                if stale_tid == new_tid:
+                    continue
+                try:
+                    self.dispatch("tabs.close", {"tabId": stale_tid})
+                except Exception:
+                    pass
         ctx = TwinBridgeContext(self)
-        page = TwinBridgePage(self, int(tab["id"]), initial_url=str(tab.get("url") or target_url))
+        page = TwinBridgePage(self, new_tid, initial_url=str(tab.get("url") or target_url))
         return ctx, page, opened_new
 
 

@@ -430,9 +430,125 @@ def test_persistent_bridge_recovers_from_wedged_tab_without_cdp_fallback(
         assert len(open_calls) == 2
         assert open_calls[1].get("force_new") is True
         assert 101 in (open_calls[1].get("exclude_tab_ids") or set())
+        wedged_page.close.assert_called_once()
+        fresh_page.close.assert_not_called()
         # Must NEVER fall back to Playwright connect_over_cdp ("Allow remote debugging?" dialog)!
         mock_pw.assert_not_called()
     bridge.close()
+
+
+def test_persistent_bridge_closes_failed_retry_and_unresponsive_cached_tabs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ROSHI_ALLOW_CDP_FALLBACK", raising=False)
+    bridge = PersistentCDPBridge(state_dir=tmp_path)
+
+    # Part A: Retry tab ALSO raises wedged error -> both old (101) and newly-opened retry tab (202) are closed!
+    wedged_page = mock.MagicMock()
+    wedged_page.tab_id = 101
+    wedged_page.is_closed.return_value = False
+    failed_fresh_page = mock.MagicMock()
+    failed_fresh_page.tab_id = 202
+    failed_fresh_page.is_closed.return_value = False
+    fake_ctx = mock.MagicMock()
+
+    def _fake_open_both_fail(_url: str, **kwargs: Any) -> tuple[Any, Any, bool]:
+        if kwargs.get("force_new"):
+            return fake_ctx, failed_fresh_page, True
+        return fake_ctx, wedged_page, False
+
+    with (
+        mock.patch.object(twin_bridge_client, "ensure_twin_bridge_session", return_value={"session_id": "s1", "browser": "chrome", "profile_directory": "Profile 12"}),
+        mock.patch.object(twin_bridge_client.TwinBridgeClient, "ping", return_value=True),
+        mock.patch.object(twin_bridge_client.TwinBridgeClient, "open_context_and_page", side_effect=_fake_open_both_fail),
+        mock.patch("gchat_mcp.browser_bridge.set_agent_control_indicator"),
+        mock.patch("gchat_mcp.browser_bridge.clear_agent_control_indicator"),
+    ):
+        with pytest.raises(RuntimeError, match="cdp.evaluate"):
+            bridge.run_on_live_tab(
+                "chrome",
+                lambda _ctx, _pg, _tr: (_ for _ in ()).throw(
+                    RuntimeError("TWiN's Bridge timed out waiting for 'cdp.evaluate' after 45s.")
+                ),
+                target_url="https://chat.google.com/u/0/",
+                profile_directory="Profile 12",
+                account_hint="kit@example.com",
+                allow_fresh_tab_retry=True,
+            )
+    wedged_page.close.assert_called_once()
+    failed_fresh_page.close.assert_called_once()
+    assert bridge._tb_page is None
+
+    # Part B: Cached _tb_page became unresponsive -> replaced cleanly and stale cached tab closed!
+    stale_cached = mock.MagicMock()
+    stale_cached.tab_id = 301
+    stale_cached.is_closed.return_value = False
+    stale_cached.is_responsive.return_value = False
+    healthy_replacement = mock.MagicMock()
+    healthy_replacement.tab_id = 302
+    healthy_replacement.is_closed.return_value = False
+    bridge._tb_session_id = "s1"
+    bridge._tb_ctx = fake_ctx
+    bridge._tb_page = stale_cached
+
+    with (
+        mock.patch.object(twin_bridge_client, "ensure_twin_bridge_session", return_value={"session_id": "s1", "browser": "chrome", "profile_directory": "Profile 12"}),
+        mock.patch.object(twin_bridge_client.TwinBridgeClient, "ping", return_value=True),
+        mock.patch.object(
+            twin_bridge_client.TwinBridgeClient,
+            "open_context_and_page",
+            return_value=(fake_ctx, healthy_replacement, True),
+        ) as mock_open_rep,
+        mock.patch("gchat_mcp.browser_bridge.set_agent_control_indicator"),
+        mock.patch("gchat_mcp.browser_bridge.clear_agent_control_indicator"),
+    ):
+        res = bridge.run_on_live_tab(
+            "chrome",
+            lambda _ctx, pg, _tr: {"tab_id": pg.tab_id},
+            target_url="https://chat.google.com/u/0/",
+            profile_directory="Profile 12",
+            account_hint="kit@example.com",
+        )
+    assert res == {"tab_id": 302}
+    assert 301 in (mock_open_rep.call_args.kwargs.get("exclude_tab_ids") or set())
+    stale_cached.close.assert_called_once()
+    healthy_replacement.close.assert_not_called()
+    bridge.close()
+
+
+def test_open_context_closes_inactive_wedged_tabs_only_when_opted_in() -> None:
+    client = twin_bridge_client.TwinBridgeClient(mcp_id="test", session_id="s1")
+    closed_ids: list[int] = []
+
+    def _dispatch_close_wedged(action: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        p = dict(params or {})
+        if action == "tabs.list":
+            return {
+                "tabs": [
+                    {"id": 101, "url": "https://chat.google.com/app/chat/INACTIVE_STUCK", "status": "complete", "active": False},
+                    {"id": 102, "url": "https://chat.google.com/app/chat/ACTIVE_STUCK", "status": "complete", "active": True},
+                    {"id": 103, "url": "https://chat.google.com/app/chat/STILL_LOADING", "status": "loading", "active": False},
+                ]
+            }
+        if action == "scripting.action":
+            raise RuntimeError("TWiN's Bridge timed out waiting for 'scripting.action' after 3.5s.")
+        if action == "tabs.ensure":
+            return {"tab": {"id": 205, "url": "https://chat.google.com/u/0/", "status": "complete"}, "opened_new": True}
+        if action == "tabs.close":
+            closed_ids.append(int(p["tabId"]))
+            return {"ok": True}
+        raise AssertionError(f"Unexpected dispatch: {action} {params}")
+
+    with mock.patch.object(client, "dispatch", side_effect=_dispatch_close_wedged):
+        _ctx, page, opened_new = client.open_context_and_page(
+            "https://chat.google.com/u/0/",
+            match_prefixes=["https://chat.google.com/"],
+            activate=False,
+            close_wedged_tabs=True,
+        )
+    assert page.tab_id == 205
+    assert opened_new is True
+    assert closed_ids == [101]
 
 
 def test_navigate_web_space_skips_goto_when_already_on_space_or_dirty(tmp_path: Path) -> None:

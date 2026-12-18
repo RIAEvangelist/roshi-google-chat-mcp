@@ -2020,9 +2020,8 @@ class GoogleChatClient:
                 "beforeunload guard: current Google Chat tab has unsaved composer/recording state; "
                 "refusing hard reload over dirty tab."
             )
-        route = "dm" if (space_type == "DIRECT_MESSAGE" or web_group_id.startswith("dm/")) else "chat"
         page.goto(
-            f"{CHAT_WEB_ORIGIN}/u/{int(profile.authuser)}/app/{route}/{slug}",
+            f"{CHAT_WEB_ORIGIN}/u/{int(profile.authuser)}/app/chat/{slug}",
             wait_until="domcontentloaded",
             timeout=35_000,
         )
@@ -2591,9 +2590,8 @@ class GoogleChatClient:
             page.wait_for_timeout(400)
 
         # Direct URL fallback if sidebar click did not update location.href
-        route = "dm" if (space_type == "DIRECT_MESSAGE" or web_group_id.startswith("dm/")) else "chat"
         page.goto(
-            f"{CHAT_WEB_ORIGIN}/u/{int(profile.authuser)}/app/{route}/{slug}",
+            f"{CHAT_WEB_ORIGIN}/u/{int(profile.authuser)}/app/chat/{slug}",
             wait_until="domcontentloaded",
             timeout=35_000,
         )

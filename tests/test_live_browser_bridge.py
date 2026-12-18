@@ -919,3 +919,103 @@ def test_close_tab_safely_falls_back_to_cdp_target_close_on_hung_tabs_close() ->
     )
 
 
+def test_persistent_bridge_closes_temporary_force_new_retry_tab_when_not_watching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ROSHI_ALLOW_CDP_FALLBACK", raising=False)
+    bridge = PersistentCDPBridge(state_dir=tmp_path)
+
+    stale_page = mock.MagicMock()
+    stale_page.tab_id = 401
+    stale_page.is_closed.return_value = False
+    stale_page.is_responsive.return_value = False
+
+    temp_retry_page = mock.MagicMock()
+    temp_retry_page.tab_id = 402
+    temp_retry_page.is_closed.return_value = False
+    fake_ctx = mock.MagicMock()
+
+    bridge._tb_session_id = "s1"
+    bridge._tb_ctx = fake_ctx
+    bridge._tb_page = stale_page
+
+    with (
+        mock.patch.object(
+            twin_bridge_client,
+            "ensure_twin_bridge_session",
+            return_value={"session_id": "s1", "browser": "chrome", "profile_directory": "Profile 12"},
+        ),
+        mock.patch.object(twin_bridge_client.TwinBridgeClient, "ping", return_value=True),
+        mock.patch.object(
+            twin_bridge_client.TwinBridgeClient,
+            "open_context_and_page",
+            side_effect=[RuntimeError("initial open timeout"), (fake_ctx, temp_retry_page, True)],
+        ),
+        mock.patch("gchat_mcp.browser_bridge.set_agent_control_indicator"),
+        mock.patch("gchat_mcp.browser_bridge.clear_agent_control_indicator"),
+    ):
+        res = bridge.run_on_live_tab(
+            "chrome",
+            lambda _ctx, pg, _tr: {"tab_id": pg.tab_id},
+            target_url="https://chat.google.com/u/0/",
+            keep_watching_badge=False,
+            profile_directory="Profile 12",
+            account_hint="kit@example.com",
+        )
+
+    assert res == {"tab_id": 402}
+    stale_page.close.assert_called_once()
+    temp_retry_page.close.assert_called_once()
+    assert bridge._tb_page is None
+
+
+def test_dm_direct_url_navigation_uses_app_chat_route(tmp_path: Path) -> None:
+    store = auth.AccountStore(state_dir=tmp_path / "state")
+    pol = policy.PrivacyPolicy(path=tmp_path / "state" / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=tmp_path / "vault", policy=pol)
+    prof = auth.AccountProfile(alias="kit_gmail", mode="web", email="kit@example.com", authuser=2)
+    chat_vault.upsert_space(
+        prof.alias,
+        {
+            "space_id": "spaces/DM_ABC123",
+            "web_group_id": "dm/DM_ABC123",
+            "display_name": "Test DM",
+            "space_type": "DIRECT_MESSAGE",
+        },
+        account_email=prof.email,
+    )
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, allow_daemon_proxy=False)
+
+    nav_page = mock.MagicMock()
+    loc = mock.MagicMock()
+    loc.count.return_value = 0
+    nav_page.locator.return_value.first = loc
+    nav_page.evaluate.side_effect = [
+        "https://chat.google.com/u/2/app/home",  # initial location.href
+        False,  # sidebar DOM match
+        False,  # dirty composer guard
+    ]
+    client._navigate_web_space(nav_page, prof, "spaces/DM_ABC123")
+    nav_page.goto.assert_called_once_with(
+        "https://chat.google.com/u/2/app/chat/DM_ABC123",
+        wait_until="domcontentloaded",
+        timeout=35_000,
+    )
+
+    assert_page = mock.MagicMock()
+    hrefs = ["https://chat.google.com/u/2/app/home"] * 10 + ["https://chat.google.com/u/2/app/chat/DM_ABC123"]
+    assert_page.evaluate.side_effect = hrefs
+    final_url = client._assert_space_url_loaded(
+        assert_page,
+        prof,
+        "spaces/DM_ABC123",
+        web_group_id="dm/DM_ABC123",
+        space_type="DIRECT_MESSAGE",
+    )
+    assert final_url == "https://chat.google.com/u/2/app/chat/DM_ABC123"
+    assert_page.goto.assert_called_once_with(
+        "https://chat.google.com/u/2/app/chat/DM_ABC123",
+        wait_until="domcontentloaded",
+        timeout=35_000,
+    )
+

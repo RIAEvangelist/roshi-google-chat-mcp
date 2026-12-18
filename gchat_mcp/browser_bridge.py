@@ -439,75 +439,93 @@ class PersistentCDPBridge:
             return tb_client.open_context_and_page(target_url, **open_kwargs)
 
         opened_new = False
+        used_force_new = False
+        callback_failed = False
+        tb_ctx: Any = None
+        tb_page: Any = None
         try:
-            tb_ctx, tb_page, opened_new = _acquire_tab(force_new=False)
-        except TwinBridgeInstalledButUnavailableError:
-            self._tb_page = None
-            self._tb_ctx = None
-            raise
-        except Exception as first_open_exc:
-            # If opening/reusing an existing tab failed (e.g., wedged modal dialog), retry once with a fresh tab.
-            self._tb_page = None
-            self._tb_ctx = None
             try:
-                tb_ctx, tb_page, opened_new = _acquire_tab(force_new=True)
+                tb_ctx, tb_page, opened_new = _acquire_tab(force_new=False)
             except TwinBridgeInstalledButUnavailableError:
+                self._tb_page = None
+                self._tb_ctx = None
                 raise
-            except Exception as fresh_exc:
-                if _cdp_fallback_forced_by_env(state_dir=self._state_dir, account=account_hint):
-                    return False, None
-                raise TwinBridgeInstalledButUnavailableError(
-                    f"TWiN's Bridge is connected for {browser_id}, but could not open a healthy Google Chat tab "
-                    f"({fresh_exc or first_open_exc}); refusing to fall back to Chrome's remote debugging prompt."
-                ) from fresh_exc
-
-        if stale_cached_page is not None:
-            _close_tb_page_safely(stale_cached_page, replacement=tb_page)
-            stale_cached_page = None
-
-        self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
-        self._tb_ctx = tb_ctx
-        self._tb_page = tb_page
-        self._cdp_browser_id = str(sess.get("browser") or browser_id)
-        if not self._connected_at:
-            self._connected_at = time.time()
-        self._last_used_at = time.time()
-        self._reuse_count += 1
-
-        set_agent_control_indicator(tb_page, status_text, mode="active")
-        try:
-            result = callback(tb_ctx, tb_page, "twin_bridge")
-            return True, result
-        except Exception as cb_exc:
-            if allow_fresh_tab_retry and not opened_new and _is_tab_wedged_error(cb_exc):
-                bad_page = tb_page
-                bad_tid = int(getattr(bad_page, "tab_id", 0) or 0)
-                if bad_tid > 0:
-                    excluded_tab_ids.add(bad_tid)
+            except Exception as first_open_exc:
+                # If opening/reusing an existing tab failed (e.g., wedged modal dialog), retry once with a fresh tab.
                 self._tb_page = None
                 self._tb_ctx = None
-                tb_ctx, tb_page, retry_opened_new = _acquire_tab(force_new=True)
-                # Close the wedged tab only after the replacement tab is open so Chrome never closes the window.
-                _close_tb_page_safely(bad_page, replacement=tb_page)
-                self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
-                self._tb_ctx = tb_ctx
-                self._tb_page = tb_page
-                set_agent_control_indicator(tb_page, status_text, mode="active")
                 try:
-                    result = callback(tb_ctx, tb_page, "twin_bridge")
-                    return True, result
-                except Exception:
-                    if retry_opened_new:
-                        self._tb_page = None
-                        self._tb_ctx = None
-                        _close_tb_page_safely(tb_page)
+                    used_force_new = True
+                    tb_ctx, tb_page, opened_new = _acquire_tab(force_new=True)
+                except TwinBridgeInstalledButUnavailableError:
                     raise
-            if opened_new and _is_tab_wedged_error(cb_exc):
-                self._tb_page = None
-                self._tb_ctx = None
-                _close_tb_page_safely(tb_page)
+                except Exception as fresh_exc:
+                    if _cdp_fallback_forced_by_env(state_dir=self._state_dir, account=account_hint):
+                        return False, None
+                    raise TwinBridgeInstalledButUnavailableError(
+                        f"TWiN's Bridge is connected for {browser_id}, but could not open a healthy Google Chat tab "
+                        f"({fresh_exc or first_open_exc}); refusing to fall back to Chrome's remote debugging prompt."
+                    ) from fresh_exc
+
+            if stale_cached_page is not None:
+                _close_tb_page_safely(stale_cached_page, replacement=tb_page)
+                stale_cached_page = None
+
+            self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
+            self._tb_ctx = tb_ctx
+            self._tb_page = tb_page
+            self._cdp_browser_id = str(sess.get("browser") or browser_id)
+            if not self._connected_at:
+                self._connected_at = time.time()
+            self._last_used_at = time.time()
+            self._reuse_count += 1
+
+            try:
+                set_agent_control_indicator(tb_page, status_text, mode="active")
+                result = callback(tb_ctx, tb_page, "twin_bridge")
+                return True, result
+            except Exception as cb_exc:
+                callback_failed = True
+                if allow_fresh_tab_retry and not opened_new and _is_tab_wedged_error(cb_exc):
+                    bad_page = tb_page
+                    bad_tid = int(getattr(bad_page, "tab_id", 0) or 0)
+                    if bad_tid > 0:
+                        excluded_tab_ids.add(bad_tid)
+                    self._tb_page = None
+                    self._tb_ctx = None
+                    used_force_new = True
+                    tb_ctx, tb_page, retry_opened_new = _acquire_tab(force_new=True)
+                    opened_new = bool(retry_opened_new)
+                    # Close the wedged tab only after the replacement tab is open so Chrome never closes the window.
+                    _close_tb_page_safely(bad_page, replacement=tb_page)
+                    self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
+                    self._tb_ctx = tb_ctx
+                    self._tb_page = tb_page
+                    callback_failed = False
+                    try:
+                        set_agent_control_indicator(tb_page, status_text, mode="active")
+                        result = callback(tb_ctx, tb_page, "twin_bridge")
+                        return True, result
+                    except Exception:
+                        callback_failed = True
+                        raise
+                raise
+        except Exception:
+            callback_failed = True
             raise
         finally:
+            if stale_cached_page is not None:
+                _close_tb_page_safely(stale_cached_page, replacement=self._tb_page)
+                stale_cached_page = None
+            should_close_retry_tab = tb_page is not None and (
+                (used_force_new and (callback_failed or not keep_watching_badge))
+                or (opened_new and callback_failed)
+            )
+            if should_close_retry_tab:
+                if self._tb_page is tb_page:
+                    self._tb_page = None
+                    self._tb_ctx = None
+                _close_tb_page_safely(tb_page)
             try:
                 if self._tb_page is not None:
                     if keep_watching_badge:

@@ -617,15 +617,39 @@ def get_messages(
     search: str | None = None,
     ascending: bool = False,
     limit: int = 50,
+    max_age_seconds: int = 300,
 ) -> dict[str, Any]:
-    """Read messages from a space (from instant local vault or live sync)."""
+    """Read messages from a space (from local vault or live sync; auto-refreshes stale caches)."""
     src = source.strip().lower()
+    eff_max_age = max(0, int(max_age_seconds))
+    effective_source = "vault_cache"
+    sync_error = ""
+    stale_warning = ""
+
     if src == "live":
         client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=False)
+        effective_source = "live"
     elif src == "auto":
-        if not vault.resolve_space(space, account=account):
-            client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=False)
-    return vault.get_messages(
+        sp = vault.resolve_space(space, account=account)
+        age = vault.space_sync_age_seconds(sp)
+        needs_refresh = (sp is None) or (age is None) or (eff_max_age == 0) or (age > eff_max_age)
+        if needs_refresh:
+            try:
+                client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=False)
+                effective_source = "auto_refreshed"
+            except Exception as exc:
+                if sp is None:
+                    raise
+                effective_source = "vault_stale_fallback"
+                sync_error = str(exc)
+                stale_warning = (
+                    f"Cached vault messages returned because live auto-refresh failed ({exc}); "
+                    f"last_synced_at={sp.get('last_synced_at') or 'never'} (age={age}s)."
+                )
+    elif src == "vault":
+        effective_source = "vault_cache"
+
+    res = vault.get_messages(
         space=space,
         account=account,
         thread_id=thread_id,
@@ -637,6 +661,26 @@ def get_messages(
         ascending=ascending,
         limit=limit,
     )
+    age_after = res.get("stale_seconds")
+    fresh = bool(age_after is not None and (eff_max_age == 0 or age_after <= eff_max_age))
+    if not fresh and not stale_warning and effective_source == "vault_cache" and age_after is not None and age_after > eff_max_age:
+        stale_warning = (
+            f"Vault cache for {res['space']['space_id']} is {int(age_after)}s old "
+            f"(last_synced_at={res.get('last_synced_at') or 'never'}). Pass source='live' or source='auto' to refresh."
+        )
+    res["source"] = effective_source
+    res["cache"] = {
+        "last_synced_at": res.get("last_synced_at", ""),
+        "stale_seconds": age_after,
+        "max_age_seconds": eff_max_age,
+        "fresh": fresh,
+        "source": effective_source,
+    }
+    if stale_warning:
+        res["stale_warning"] = stale_warning
+    if sync_error:
+        res["sync_error"] = sync_error
+    return res
 
 
 @mcp.tool(

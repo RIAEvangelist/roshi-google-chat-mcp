@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -318,6 +319,64 @@ class ChatVault:
                     json.dumps(space, ensure_ascii=False),
                 ),
             )
+
+    def touch_space_synced(
+        self,
+        account: str,
+        space_id: str,
+        *,
+        account_email: str = "",
+        display_name: str = "",
+        last_message_ms: int = 0,
+        synced_at: str | None = None,
+    ) -> str:
+        """Advance `spaces.last_synced_at` (and `last_message_ms`) after any space sync, creating the row if needed."""
+        ts = synced_at or now_iso()
+        space_key = f"{account}::{space_id}"
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE spaces
+                SET last_synced_at = ?,
+                    last_message_ms = MAX(last_message_ms, ?)
+                WHERE space_key = ?
+                """,
+                (ts, int(last_message_ms or 0), space_key),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    """
+                    INSERT INTO spaces (
+                        space_key, account, account_email, space_id, display_name, space_type,
+                        last_message_ms, last_synced_at, raw_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        space_key,
+                        account,
+                        account_email,
+                        space_id,
+                        display_name or space_id,
+                        "SPACE",
+                        int(last_message_ms or 0),
+                        ts,
+                        json.dumps({"space_id": space_id, "display_name": display_name or space_id}, ensure_ascii=False),
+                    ),
+                )
+        return ts
+
+    def space_sync_age_seconds(self, sp: dict[str, Any] | None, *, now_ts: float | None = None) -> float | None:
+        """Return age in seconds since `sp['last_synced_at']`, or None if missing/unparseable."""
+        if not sp:
+            return None
+        raw_ts = str(sp.get("last_synced_at") or "").strip()
+        if not raw_ts:
+            return None
+        ms = parse_rfc3339_to_ms(raw_ts)
+        if ms <= 0:
+            return None
+        now_s = time.time() if now_ts is None else float(now_ts)
+        return max(0.0, round(now_s - (ms / 1000.0), 1))
 
     def upsert_members(self, account: str, space_id: str, members: list[dict[str, Any]]) -> None:
         if not members:
@@ -835,13 +894,19 @@ class ChatVault:
             if limit is not None and len(out) >= limit:
                 break
 
+        last_synced_at = str(sp.get("last_synced_at") or "")
+        stale_seconds = self.space_sync_age_seconds(sp)
         return {
             "space": {
                 "account": sp["account"],
                 "space_id": sp["space_id"],
                 "display_name": self.policy.redact_text(sp["display_name"]),
                 "space_type": sp["space_type"],
+                "last_synced_at": last_synced_at,
+                "stale_seconds": stale_seconds,
             },
+            "last_synced_at": last_synced_at,
+            "stale_seconds": stale_seconds,
             "count": len(out),
             "messages": out,
             "privacy": {

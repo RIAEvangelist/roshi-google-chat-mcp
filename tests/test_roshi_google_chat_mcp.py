@@ -1294,6 +1294,139 @@ class TestRoshiGoogleChatMCP(unittest.TestCase):
         self.assertEqual(args_rx.emoji, "👍")
         self.assertTrue(args_rx.dry_run)
 
+    def test_sync_space_updates_last_synced_at_and_get_messages_freshness(self) -> None:
+        from unittest import mock
+        from gchat_mcp import server
+
+        prof = AccountProfile(
+            alias="web_fresh",
+            mode="web",
+            email="agent@example.com",
+            authuser=0,
+            profile_dir=str(self.root / "web_fresh_prof"),
+        )
+        self.store.upsert_account(prof, make_default=True)
+        self.vault.upsert_space(
+            prof.alias,
+            {"space_id": "spaces/SYNCTEST1", "display_name": "Freshness Room", "space_type": "DIRECT_MESSAGE"},
+            account_email=prof.email,
+        )
+        # Backdate spaces.last_synced_at to 1 hour ago so cache is stale
+        stale_iso = "2025-01-01T00:00:00Z"
+        self.vault.touch_space_synced(prof.alias, "spaces/SYNCTEST1", synced_at=stale_iso)
+        sp_before = self.vault.resolve_space("spaces/SYNCTEST1", account=prof.alias)
+        self.assertEqual(sp_before["last_synced_at"], stale_iso)
+        self.assertGreater(self.vault.space_sync_age_seconds(sp_before), 3600)
+
+        client = GoogleChatClient(store=self.store, policy=self.policy, vault=self.vault)
+        fake_msg = {
+            "account": prof.alias,
+            "account_email": prof.email,
+            "space_id": "spaces/SYNCTEST1",
+            "space_name": "Freshness Room",
+            "message_id": "spaces/SYNCTEST1/messages/m_fresh_1",
+            "thread_id": "t1",
+            "sender_id": "u1",
+            "sender_name": "Partner",
+            "sender_email": "partner@example.com",
+            "sender_type": "HUMAN",
+            "is_outgoing": False,
+            "create_time": "2026-12-21T02:30:00Z",
+            "create_time_ms": 1797820200000,
+            "last_update_time": "",
+            "text": "Fresh sync test message",
+            "formatted_text": "Fresh sync test message",
+            "mentions": [],
+            "reactions": [],
+            "attachments": [],
+            "cards": [],
+        }
+
+        sync_calls = 0
+
+        def _fake_fetch(_profile, _space_id, _space_name, *, limit=50):
+            nonlocal sync_calls
+            sync_calls += 1
+            return [fake_msg]
+
+        with (
+            mock.patch.object(server, "vault", self.vault),
+            mock.patch.object(server, "client", client),
+            mock.patch.object(client, "_web_fetch_messages", side_effect=_fake_fetch),
+        ):
+            # 1. source='vault' stays instant offline, exposes stale_seconds + stale_warning
+            v_res = server.get_messages(space="spaces/SYNCTEST1", account=prof.alias, source="vault", max_age_seconds=300)
+            self.assertEqual(sync_calls, 0)
+            self.assertEqual(v_res["source"], "vault_cache")
+            self.assertFalse(v_res["cache"]["fresh"])
+            self.assertIn("stale_warning", v_res)
+
+            # 2. source='auto' detects stale cache (>300s), triggers sync_space, and advances spaces.last_synced_at!
+            a_res = server.get_messages(space="spaces/SYNCTEST1", account=prof.alias, source="auto", max_age_seconds=300)
+            self.assertEqual(sync_calls, 1)
+            self.assertEqual(a_res["source"], "auto_refreshed")
+            self.assertTrue(a_res["cache"]["fresh"])
+            self.assertEqual(a_res["count"], 1)
+            self.assertNotEqual(a_res["last_synced_at"], stale_iso)
+
+            # 3. Immediate second source='auto' hits fresh vault cache without re-syncing
+            a_res2 = server.get_messages(space="spaces/SYNCTEST1", account=prof.alias, source="auto", max_age_seconds=300)
+            self.assertEqual(sync_calls, 1)
+            self.assertEqual(a_res2["source"], "vault_cache")
+            self.assertTrue(a_res2["cache"]["fresh"])
+
+        # 4. If auto-refresh fails transiently on stale cache, fall back cleanly with stale_warning & sync_error
+        self.vault.touch_space_synced(prof.alias, "spaces/SYNCTEST1", synced_at=stale_iso)
+        with (
+            mock.patch.object(server, "vault", self.vault),
+            mock.patch.object(server, "client", client),
+            mock.patch.object(client, "sync_space", side_effect=RuntimeError("bridge busy")),
+        ):
+            fb = server.get_messages(space="spaces/SYNCTEST1", account=prof.alias, source="auto", max_age_seconds=60)
+            self.assertEqual(fb["source"], "vault_stale_fallback")
+            self.assertIn("bridge busy", fb["sync_error"])
+            self.assertIn("stale_warning", fb)
+            self.assertEqual(fb["count"], 1)
+
+    def test_navigate_web_space_falls_back_when_spa_click_does_not_switch_url(self) -> None:
+        from unittest import mock
+
+        prof = AccountProfile(
+            alias="web_nav",
+            mode="web",
+            email="agent@example.com",
+            authuser=0,
+            profile_dir=str(self.root / "web_nav_prof"),
+        )
+        client = GoogleChatClient(store=self.store, policy=self.policy, vault=self.vault)
+
+        class _FakePage:
+            def __init__(self) -> None:
+                self.url = "https://chat.google.com/u/0/app/chat/OLDROOM111"
+                self.goto_calls: list[str] = []
+
+            def evaluate(self, _js: str, _arg=None):
+                return self.url
+
+            def wait_for_timeout(self, _ms: int) -> None:
+                return None
+
+            def goto(self, target: str, **_kwargs) -> None:
+                self.goto_calls.append(target)
+                self.url = target
+
+            def is_responsive(self, timeout: float = 4.0) -> bool:
+                return True
+
+        fake_page = _FakePage()
+        with (
+            mock.patch.object(client, "_spa_click_space", return_value=True),
+            mock.patch.object(client, "_has_unsaved_chat_state", return_value=False),
+        ):
+            client._navigate_web_space(fake_page, prof, "spaces/NEWROOM222")
+        self.assertEqual(len(fake_page.goto_calls), 1)
+        self.assertIn("NEWROOM222", fake_page.goto_calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

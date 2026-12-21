@@ -715,6 +715,7 @@ class GoogleChatClient:
         media_saved = 0
         live_ids: set[str] = set()
         min_ts: int | None = None
+        max_ts: int = 0
 
         for m in raw_msgs:
             if self.policy.is_message_ignored(m):
@@ -723,6 +724,8 @@ class GoogleChatClient:
             live_ids.add(m["message_id"])
             if m["create_time_ms"]:
                 min_ts = m["create_time_ms"] if min_ts is None else min(min_ts, m["create_time_ms"])
+                if int(m["create_time_ms"]) > max_ts:
+                    max_ts = int(m["create_time_ms"])
 
             if download_media and profile.mode != "web":
                 red_check, rcount = self.policy.redact_message(m)
@@ -769,7 +772,8 @@ class GoogleChatClient:
                 profile.alias, space_id, live_ids, window_min_ms=min_ts
             )
 
-        # Refresh space read state in OAuth / env Bearer token mode
+        # Refresh space read state in OAuth / env Bearer token mode, and ALWAYS advance last_synced_at
+        synced_at = now_iso()
         if profile.mode in ("oauth", "env"):
             try:
                 rs = self.get_read_state(space_id, account=profile.alias)
@@ -780,11 +784,20 @@ class GoogleChatClient:
                             "space_id": space_id,
                             "display_name": sp_meta["display_name"] if sp_meta else space_id,
                             "last_read_ms": rs["last_read_ms"],
+                            "last_message_ms": max_ts,
                         },
                         account_email=profile.email,
                     )
             except Exception:
                 pass
+        self.vault.touch_space_synced(
+            profile.alias,
+            space_id,
+            account_email=profile.email,
+            display_name=sp_meta["display_name"] if sp_meta else space_id,
+            last_message_ms=max_ts,
+            synced_at=synced_at,
+        )
 
         return {
             "account": profile.alias,
@@ -795,7 +808,7 @@ class GoogleChatClient:
             "ignored_omitted": omitted,
             "media_saved": media_saved,
             "deleted_remotely_preserved": len(deleted_preserved),
-            "synced_at": now_iso(),
+            "synced_at": synced_at,
         }
 
     def sync_all_spaces(
@@ -1807,9 +1820,10 @@ class GoogleChatClient:
         *,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
+        slug = space_id.replace("spaces/", "").strip()
         raw_items = page.evaluate(
             EXTRACT_WEB_MESSAGES_JS,
-            int(limit),
+            {"maxCount": int(limit), "targetSlug": slug},
         )
         messages: list[dict[str, Any]] = []
         for idx, item in enumerate(raw_items or []):
@@ -1884,7 +1898,7 @@ class GoogleChatClient:
                     return boxes.some(b => (b.innerText || b.textContent || '').trim().length > 0);
                 }"""
             )
-            return bool(res)
+            return res is True
         except Exception:
             return False
 
@@ -1990,6 +2004,60 @@ class GoogleChatClient:
         except Exception:
             return False
 
+    def _wait_for_space_dom_ready(
+        self,
+        page: Any,
+        slug: str,
+        *,
+        attempts: int = 16,
+        interval_ms: int = 350,
+    ) -> bool:
+        """Wait until BOTH location.href and the active visible [role='main'] data-group-id match `slug`.
+
+        Prevents Google Chat SPA race conditions where `location.href` updates immediately via pushState
+        while `[role='main']` still displays the outgoing room's messages.
+        """
+        if not slug:
+            return True
+        for _ in range(max(1, int(attempts))):
+            try:
+                state = page.evaluate(
+                    """(slug) => {
+                        const href = String(location.href || '');
+                        const mains = Array.from(document.querySelectorAll('[role="main"]'));
+                        const visible = mains.filter((el) => {
+                            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {width: 1, height: 1};
+                            return r.width > 0 && r.height > 0 && el.getAttribute('aria-hidden') !== 'true';
+                        });
+                        const active = visible.length ? visible[visible.length - 1] : (mains[0] || null);
+                        const dg = active
+                            ? String(
+                                active.getAttribute('data-group-id')
+                                || active.closest('[data-group-id]')?.getAttribute('data-group-id')
+                                || ''
+                              ).trim()
+                            : '';
+                        return {href, dg, hasMain: Boolean(active)};
+                    }""",
+                    slug,
+                )
+            except Exception:
+                state = None
+            if isinstance(state, dict):
+                href = str(state.get("href") or "")
+                dg = str(state.get("dg") or "")
+                href_ok = (not href.startswith("http")) or (slug in href)
+                dg_ok = (not dg) or dg.endswith(f"/{slug}") or (slug in dg)
+                if href_ok and dg_ok:
+                    return True
+            else:
+                # Mocked/non-dict evaluate result (unit tests) -> fall back to URL check
+                href = self._current_page_href(page)
+                if (not href.startswith("http")) or (slug in href):
+                    return True
+            page.wait_for_timeout(interval_ms)
+        return False
+
     def _navigate_web_space(
         self,
         page: Any,
@@ -2001,17 +2069,18 @@ class GoogleChatClient:
     ) -> None:
         slug = space_id.replace("spaces/", "").strip()
         if slug and slug in self._current_page_href(page):
+            self._wait_for_space_dom_ready(page, slug, attempts=6, interval_ms=250)
             self._soft_refresh_parked_web_space(page)
             return
 
         group_candidates = [g for g in (web_group_id, f"space/{slug}", f"dm/{slug}", f"room/{slug}") if g]
         if self._spa_click_space(page, slug, group_candidates):
-            # Confirm SPA URL transition cleanly without hard-reloading the page
-            for _ in range(6):
-                if slug in self._current_page_href(page):
-                    return
-                page.wait_for_timeout(350)
-            return
+            # Confirm BOTH SPA URL transition AND active [role="main"] data-group-id swap!
+            if self._wait_for_space_dom_ready(page, slug, attempts=16, interval_ms=350):
+                self._soft_refresh_parked_web_space(page)
+                return
+            # Do NOT silently return if the SPA click failed to switch to the target space;
+            # fall through to direct navigation / verification so we never scrape the wrong room!
 
         # Hard navigation fallback (only when space isn't present in the live SPA sidebar).
         # Avoid triggering Chrome's native "Leave site?" beforeunload modal on a dirty tab!
@@ -2028,7 +2097,15 @@ class GoogleChatClient:
         resp_fn = getattr(page, "is_responsive", None)
         if callable(resp_fn) and not resp_fn(timeout=4.0):
             raise RuntimeError("beforeunload modal dialog blocked Google Chat tab navigation.")
-        page.wait_for_timeout(2500)
+        if self._wait_for_space_dom_ready(page, slug, attempts=18, interval_ms=350):
+            page.wait_for_timeout(500)
+            return
+        final_url = self._current_page_href(page)
+        if slug and final_url.startswith("http") and slug not in final_url:
+            raise RuntimeError(
+                f"Refusing to operate on Google Chat space: active tab URL {final_url!r} "
+                f"does not match target space {space_id!r}."
+            )
 
     def _ensure_chat_loaded(
         self,
@@ -2378,15 +2455,25 @@ class GoogleChatClient:
                     added = 0
                     edited = 0
                     omitted = 0
+                    max_msg_ms = 0
                     for m in msgs:
                         if self.policy.is_message_ignored(m):
                             omitted += 1
                             continue
+                        if int(m.get("create_time_ms") or 0) > max_msg_ms:
+                            max_msg_ms = int(m.get("create_time_ms") or 0)
                         res = self.vault.upsert_message(profile.alias, m, account_email=profile.email)
                         if res["status"] == "added":
                             added += 1
                         elif res["status"] == "edited":
                             edited += 1
+                    synced_at = self.vault.touch_space_synced(
+                        profile.alias,
+                        sp["space_id"],
+                        account_email=profile.email,
+                        display_name=sp["display_name"],
+                        last_message_ms=max_msg_ms,
+                    )
                     results.append(
                         {
                             "account": profile.alias,
@@ -2396,7 +2483,7 @@ class GoogleChatClient:
                             "added": added,
                             "edited": edited,
                             "ignored_omitted": omitted,
-                            "synced_at": now_iso(),
+                            "synced_at": synced_at,
                         }
                     )
                 except Exception as exc:

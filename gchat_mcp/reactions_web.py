@@ -360,8 +360,42 @@ const __extractReactionChipsWithNodes = (scope) => {
   return out;
 };
 
-const __collectCandidateMessages = () => {
-  const scopeRoot = document.querySelector('[role="main"]') || document;
+const __collectCandidateMessages = (targetSlug) => {
+  const mains = Array.from(document.querySelectorAll('[role="main"]'));
+  const visibleMains = mains.filter((el) => {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {width: 1, height: 1};
+    return r.width > 0 && r.height > 0 && el.getAttribute('aria-hidden') !== 'true';
+  });
+  let scopeRoot = null;
+  if (targetSlug) {
+    const pool = visibleMains.length ? visibleMains : mains;
+    const matched = pool.find((el) => {
+      const dg = String(
+        el.getAttribute('data-group-id')
+        || el.closest('[data-group-id]')?.getAttribute('data-group-id')
+        || ''
+      ).trim();
+      return dg && (dg.endsWith('/' + targetSlug) || dg.includes(targetSlug));
+    });
+    if (matched) {
+      scopeRoot = matched;
+    } else if (pool.length) {
+      const active = pool[pool.length - 1];
+      const dg = String(
+        active.getAttribute('data-group-id')
+        || active.closest('[data-group-id]')?.getAttribute('data-group-id')
+        || ''
+      ).trim();
+      // Never scrape messages if the active pane explicitly belongs to a different space!
+      if (dg && !dg.endsWith('/' + targetSlug) && !dg.includes(targetSlug)) {
+        return [];
+      }
+      scopeRoot = active;
+    }
+  }
+  if (!scopeRoot) {
+    scopeRoot = (visibleMains.length ? visibleMains[visibleMains.length - 1] : mains[0]) || document;
+  }
   const groups = Array.from(
     scopeRoot.querySelectorAll('div[role="group"][data-id], [data-message-multiplat-item-id]')
   ).filter((el) => !el.closest('[role="navigation"]') && el.getAttribute('role') !== 'main');
@@ -445,10 +479,12 @@ const __elementCenterCoords = (el) => {
 
 
 EXTRACT_WEB_MESSAGES_JS = (
-    """(maxCount) => {\n"""
+    """(arg) => {\n"""
     + _SHARED_DOM_JS
     + r"""
-  const nodes = __collectCandidateMessages();
+  const maxCount = (typeof arg === 'number') ? arg : Number((arg && arg.maxCount) || 50);
+  const targetSlug = (arg && typeof arg === 'object' && arg.targetSlug) ? String(arg.targetSlug).trim() : '';
+  const nodes = __collectCandidateMessages(targetSlug);
   const out = [];
   const seen = new Set();
   for (const el of nodes.slice(-Math.max(1, maxCount))) {

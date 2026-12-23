@@ -349,6 +349,7 @@ class PrivacyPolicy:
             if isinstance(att, dict):
                 parts.append(str(att.get("name") or att.get("content_name") or ""))
                 parts.append(str(att.get("caption") or ""))
+                parts.append(str(att.get("alt") or ""))
         haystack = "\n".join(p for p in parts if p)
         return bool(self.match_text_ignore(haystack))
 
@@ -616,7 +617,7 @@ class PrivacyPolicy:
             for att in copy["attachments"]:
                 if not isinstance(att, dict):
                     continue
-                for af in ("name", "content_name", "caption"):
+                for af in ("name", "content_name", "caption", "alt"):
                     if isinstance(att.get(af), str) and att[af]:
                         att[af], n = self.redact_text_with_count(att[af])
                         total += n

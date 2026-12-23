@@ -475,6 +475,159 @@ const __elementCenterCoords = (el) => {
   if (r.width <= 0 || r.height <= 0) return null;
   return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 };
+
+const __normalizeAttachmentUrl = (raw) => {
+  const s = String(raw || '').trim();
+  if (!s || /^data:|^javascript:|^about:/i.test(s)) return '';
+  try {
+    return new URL(s, (typeof location !== 'undefined' && location.origin) || 'https://chat.google.com').href;
+  } catch (e) {
+    return s.startsWith('http://') || s.startsWith('https://') ? s : '';
+  }
+};
+
+const __extractAttachmentIdFromUrl = (url) => {
+  const s = String(url || '');
+  if (!s) return '';
+  const pathM = s.match(/\/chat_attachment\/([^=?/#]+)/i);
+  if (pathM) return pathM[1];
+  const qM = s.match(/[?&](?:attid|attachment_id|id)=([^&]+)/i);
+  if (qM) return qM[1];
+  return '';
+};
+
+const __extractDriveFileIdFromUrl = (url) => {
+  const s = String(url || '');
+  if (!/drive\.google\.com|docs\.google\.com/i.test(s)) return '';
+  const pathM = s.match(/\/d\/([A-Za-z0-9_-]{10,})/);
+  if (pathM) return pathM[1];
+  const qM = s.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  return qM ? qM[1] : '';
+};
+
+const __isIgnoredAttachmentNode = (node) => {
+  if (!node || !node.closest) return true;
+  if (node.closest('div.dIC9Jb, [aria-label*="reaction" i], [role="toolbar"]')) return true;
+  if (node.closest('[data-member-id], [data-hovercard-id], [data-avatar]')) return true;
+  return false;
+};
+
+const __extractMessageAttachments = (el, scope) => {
+  const roots = [];
+  if (el && el.querySelectorAll) roots.push(el);
+  if (scope && scope !== el && scope.querySelectorAll) roots.push(scope);
+  if (!roots.length) return [];
+
+  const out = [];
+  const seenKeys = new Set();
+
+  for (const root of roots) {
+    const imgs = Array.from(
+      root.querySelectorAll(
+        'img[src*="chat_attachment"], img[src*="get_attachment_url"], img[data-attachment-id], [aria-label*="attachment" i] img, [data-tooltip*="Download" i] img'
+      )
+    );
+    for (const im of imgs) {
+      if (__isIgnoredAttachmentNode(im)) continue;
+      const rawSrc = String(im.getAttribute('src') || im.currentSrc || '').trim();
+      const url = __normalizeAttachmentUrl(rawSrc);
+      const explicitId = String(
+        im.getAttribute('data-attachment-id')
+        || im.closest('[data-attachment-id]')?.getAttribute('data-attachment-id')
+        || ''
+      ).trim();
+      const attId = explicitId || __extractAttachmentIdFromUrl(url);
+      const isStrongAttUrl = /chat_attachment|get_attachment_url/i.test(url);
+      if (!isStrongAttUrl && (/emoji|fonts\.gstatic\.com\/s\/e\//i.test(url) || im.hasAttribute('data-emoji'))) {
+        continue;
+      }
+      if (!isStrongAttUrl && (/googleusercontent\.com\/a\/|googleusercontent\.com\/a-/i.test(url))) {
+        continue;
+      }
+      const w = Number(im.naturalWidth || im.getAttribute('width') || 0);
+      const h = Number(im.naturalHeight || im.getAttribute('height') || 0);
+      if (!isStrongAttUrl && w > 0 && w <= 24 && h > 0 && h <= 24) continue;
+
+      const wrapLink = im.closest('a[href]');
+      const linkUrl = wrapLink ? __normalizeAttachmentUrl(wrapLink.getAttribute('href')) : '';
+      const dlUrl = linkUrl && /chat_attachment|get_attachment_url/i.test(linkUrl) ? linkUrl : url;
+      const dedupKey = attId || dlUrl || url;
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+
+      const alt = String(im.getAttribute('alt') || '').trim();
+      const dataName = String(
+        im.getAttribute('data-filename')
+        || im.closest('[data-filename]')?.getAttribute('data-filename')
+        || ''
+      ).trim();
+      const aria = String(im.closest('[aria-label]')?.getAttribute('aria-label') || '').trim();
+      const label = dataName
+        || (alt && !/^(image|uploaded image|attachment|screenshot)$/i.test(alt) ? alt : '')
+        || (aria && aria.length <= 120 && !/reaction/i.test(aria) ? aria : '');
+      const fileName = label || (attId ? ('image_' + attId.slice(0, 16) + '.png') : ('image_' + (out.length + 1) + '.png'));
+
+      out.push({
+        index: out.length,
+        kind: 'image',
+        name: fileName,
+        content_name: fileName,
+        content_type: 'image/*',
+        attachment_id: attId,
+        drive_file_id: '',
+        download_uri: dlUrl,
+        thumbnail_uri: url || dlUrl,
+        alt,
+        width: w,
+        height: h,
+      });
+    }
+
+    const linkNodes = Array.from(
+      root.querySelectorAll(
+        'a[href*="chat_attachment"], a[href*="get_attachment_url"], a[href*="drive.google.com/"], a[href*="docs.google.com/"], [data-attachment-id]:not(img)'
+      )
+    );
+    for (const node of linkNodes) {
+      if (__isIgnoredAttachmentNode(node)) continue;
+      if (node.querySelector && node.querySelector('img[src*="chat_attachment"], img[src*="get_attachment_url"]')) {
+        continue;
+      }
+      const href = node.tagName === 'A'
+        ? __normalizeAttachmentUrl(node.getAttribute('href'))
+        : __normalizeAttachmentUrl(node.getAttribute('data-download-url') || node.querySelector('a[href]')?.getAttribute('href') || '');
+      const attId = String(node.getAttribute('data-attachment-id') || '').trim() || __extractAttachmentIdFromUrl(href);
+      const driveId = __extractDriveFileIdFromUrl(href);
+      const dedupKey = attId || driveId || href;
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+
+      const label = String(
+        node.getAttribute('data-filename')
+        || node.getAttribute('aria-label')
+        || node.innerText
+        || node.textContent
+        || ''
+      ).replace(/\s+/g, ' ').trim();
+      const fileName = label.slice(0, 160) || (driveId ? ('drive_' + driveId.slice(0, 16)) : ('attachment_' + (out.length + 1)));
+      out.push({
+        index: out.length,
+        kind: driveId ? 'drive' : 'file',
+        name: fileName,
+        content_name: fileName,
+        content_type: driveId ? 'application/vnd.google-apps' : 'application/octet-stream',
+        attachment_id: attId,
+        drive_file_id: driveId,
+        download_uri: href,
+        thumbnail_uri: '',
+        alt: '',
+        width: 0,
+        height: 0,
+      });
+    }
+  }
+  return out;
+};
 """
 
 
@@ -502,6 +655,7 @@ EXTRACT_WEB_MESSAGES_JS = (
       || (creatorNode && (creatorNode.getAttribute('data-creator-name') || creatorNode.getAttribute('data-name') || creatorNode.innerText))
       || ''
     ).trim();
+    const tsNode = el.querySelector('[data-absolute-timestamp], [data-created-timestamp]');
     const tsAttr = (
       el.getAttribute('data-created-timestamp')
       || el.getAttribute('data-absolute-timestamp')
@@ -509,24 +663,33 @@ EXTRACT_WEB_MESSAGES_JS = (
       || (el.querySelector('[data-created-timestamp]')?.getAttribute('data-created-timestamp'))
       || ''
     ).trim();
+    const tsLabel = (tsNode && (tsNode.innerText || tsNode.textContent || '') || '').trim();
+    const scope = __findMessageReactionScope(el);
+    const attachments = __extractMessageAttachments(el, scope);
     const bodyEl = el.querySelector('[jsname="bgckF"]');
     const rawText = (el.innerText || '').trim();
     const cleanBody = bodyEl ? (bodyEl.innerText || '').trim() : '';
-    if (!rawText && !cleanBody) continue;
+    if (!rawText && !cleanBody && !attachments.length) continue;
     const lines = rawText.split('\n').map(s => s.trim()).filter(Boolean);
     let sender = creatorAttr || (lines.length ? lines[0] : '') || 'Unknown';
     let body = cleanBody;
-    if (!body) {
-      if (!lines.length) continue;
-      const bodyLines = creatorAttr ? lines.filter((ln, idx) => !(idx === 0 && ln === creatorAttr)) : lines.slice(1);
-      body = (bodyLines.join('\n') || rawText).trim();
+    if (!body && !bodyEl) {
+      if (lines.length) {
+        const bodyLines = lines.filter((ln, idx) => {
+          if (creatorAttr && idx === 0 && ln === creatorAttr) return false;
+          if (!creatorAttr && idx === 0) return false;
+          if (tsLabel && ln === tsLabel) return false;
+          return true;
+        });
+        body = (bodyLines.join('\n') || (attachments.length ? '' : rawText)).trim();
+      }
     }
-    if (!body) continue;
-    const dedupKey = mid || (sender + '|' + tsAttr + '|' + body.slice(0, 120));
+    if (!body && !attachments.length) continue;
+    const attSig = attachments.map(a => a.attachment_id || a.drive_file_id || a.download_uri || a.name).join(',');
+    const dedupKey = mid || (sender + '|' + tsAttr + '|' + (body ? body.slice(0, 120) : ('att:' + attSig)));
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
 
-    const scope = __findMessageReactionScope(el);
     const reactions = __extractReactionChipsWithNodes(scope).map(c => ({
       emoji: c.emoji,
       count: c.count,
@@ -542,6 +705,7 @@ EXTRACT_WEB_MESSAGES_JS = (
       text: body,
       create_time: tsAttr,
       reactions,
+      attachments,
     });
   }
   return out;

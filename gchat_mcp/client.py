@@ -61,6 +61,8 @@ from .voice_web import (
     build_clipboard_paste_js,
     capture_and_download_voice_on_page,
     dispatch_trusted_web_send,
+    download_authenticated_url,
+    infer_media_extension,
     poll_compose_cleared,
     prepare_voice_audio_payload,
     send_native_voice_on_page,
@@ -727,38 +729,11 @@ class GoogleChatClient:
                 if int(m["create_time_ms"]) > max_ts:
                     max_ts = int(m["create_time_ms"])
 
-            if download_media and profile.mode != "web":
-                red_check, rcount = self.policy.redact_message(m)
-                if not (rcount > 0 and self.policy.block_media_on_redacted):
-                    for att in m.get("attachments") or []:
-                        rname = att.get("resource_name")
-                        if not rname:
-                            continue
-                        existing = self.vault.get_attachment_record(
-                            m["message_id"], int(att.get("index", 0)), account=profile.alias
-                        )
-                        if existing and Path(existing["local_path"]).exists():
-                            att["local_path"] = existing["local_path"]
-                            att["sha256"] = existing["sha256"]
-                            continue
-                        try:
-                            blob = self.download_media_bytes(rname, account=profile.alias)
-                            rec = self.vault.record_attachment_file(
-                                account=profile.alias,
-                                space_id=m["space_id"],
-                                message_id=m["message_id"],
-                                attachment_index=int(att.get("index", 0)),
-                                resource_name=rname,
-                                file_name=att.get("content_name") or att.get("name") or "attachment.bin",
-                                content_type=att.get("content_type") or "application/octet-stream",
-                                data=blob,
-                            )
-                            att["local_path"] = rec["local_path"]
-                            att["sha256"] = rec["sha256"]
-                            att["size_bytes"] = rec["size_bytes"]
-                            media_saved += 1
-                        except Exception:
-                            pass
+            media_saved += self._hydrate_or_download_attachments(
+                profile,
+                m,
+                download_media=download_media,
+            )
 
             res = self.vault.upsert_message(profile.alias, m, account_email=profile.email)
             if res["status"] == "added":
@@ -847,6 +822,7 @@ class GoogleChatClient:
                     web_results = self._web_sync_account(
                         prof,
                         max_messages_per_space=effective_limit,
+                        download_media=download_media,
                         progress_cb=progress_cb,
                     )
                     results.extend(web_results)
@@ -998,6 +974,11 @@ class GoogleChatClient:
             }
 
         if profile.mode == "web":
+            if attachments:
+                raise NotImplementedError(
+                    "Local file attachment uploads are not yet supported in Web Session mode "
+                    "(use `voice_message=True` for audio or `oauth`/`service_account` mode for file attachments)."
+                )
             return self._web_send_message(profile, space_id, outbound_text)
 
         if attachments:
@@ -1811,6 +1792,176 @@ class GoogleChatClient:
         )
         return items if isinstance(items, list) else []
 
+    def _collect_web_attachment_cookies(self, context: Any, page: Any) -> list[dict[str, Any]]:
+        if page is not None and hasattr(page, "client") and hasattr(page.client, "get_cookies"):
+            return list(
+                page.client.get_cookies(
+                    domains=["google.com", "chat.google.com", "googleusercontent.com"]
+                )
+                or []
+            )
+        if context is not None and hasattr(context, "cookies"):
+            return list(
+                context.cookies(
+                    [
+                        "https://chat.google.com",
+                        "https://google.com",
+                        "https://googleusercontent.com",
+                    ]
+                )
+                or []
+            )
+        return []
+
+    def _download_web_attachment_with_profile(
+        self,
+        profile: AccountProfile,
+        attachment: dict[str, Any],
+        *,
+        cookies: list[dict[str, Any]] | None = None,
+    ) -> tuple[bytes, str, str]:
+        target_url = str(
+            attachment.get("download_uri") or attachment.get("thumbnail_uri") or ""
+        ).strip()
+        if not target_url:
+            raise FileNotFoundError("Web attachment has no downloadable URL.")
+
+        raw_name = str(
+            attachment.get("content_name") or attachment.get("name") or "attachment"
+        ).strip()
+        cookie_list = list(cookies) if cookies is not None else self.store.load_cookies_list(profile)
+        if cookie_list:
+            try:
+                blob, ctype = download_authenticated_url(
+                    target_url,
+                    cookie_list,
+                    min_bytes=1,
+                    reject_html=True,
+                )
+                return blob, ctype, infer_media_extension(ctype, raw_name)
+            except Exception:
+                if cookies is not None:
+                    raise
+
+        if self._is_live_web_profile(profile):
+            handled, proxied = self._try_daemon_bridge_execute(
+                "download_web_attachment_raw",
+                {
+                    "account": profile.alias,
+                    "attachment": dict(attachment),
+                },
+                timeout=60.0,
+            )
+            if handled and isinstance(proxied, dict) and proxied.get("b64"):
+                import base64
+
+                blob = base64.b64decode(str(proxied["b64"]))
+                ctype = str(proxied.get("content_type") or "application/octet-stream")
+                ext = str(proxied.get("extension") or infer_media_extension(ctype, raw_name))
+                return blob, ctype, ext
+
+        def _op(context: Any, page: Any, transport: str) -> list[dict[str, Any]]:
+            from_live = transport in ("twin_bridge", "live_browser_cdp")
+            self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
+            live_cookies = self._collect_web_attachment_cookies(context, page)
+            self._persist_context_cookies(context, profile)
+            return live_cookies
+
+        live_cookies = self._run_web_page(
+            profile,
+            _op,
+            status_text="Refreshing cookies for chat attachment…",
+            allow_fresh_tab_retry=True,
+        )
+        blob, ctype = download_authenticated_url(
+            target_url,
+            live_cookies,
+            min_bytes=1,
+            reject_html=True,
+        )
+        return blob, ctype, infer_media_extension(ctype, raw_name)
+
+    def download_web_attachment(
+        self,
+        attachment: dict[str, Any],
+        *,
+        account: str | None = None,
+    ) -> tuple[bytes, str, str]:
+        """Download a Google Chat Web attachment (`chat_attachment` / `get_attachment_url`) using session cookies."""
+        profile = self.store.get_account(account)
+        return self._download_web_attachment_with_profile(profile, attachment)
+
+    def _hydrate_or_download_attachments(
+        self,
+        profile: AccountProfile,
+        msg: dict[str, Any],
+        *,
+        download_media: bool = False,
+        cookies: list[dict[str, Any]] | None = None,
+    ) -> int:
+        atts = msg.get("attachments") or []
+        if not atts:
+            return 0
+        saved = 0
+        _red_check, rcount = self.policy.redact_message(msg)
+        blocked_redaction = bool(rcount > 0 and self.policy.block_media_on_redacted)
+
+        for idx, att in enumerate(atts):
+            if not isinstance(att, dict):
+                continue
+            att_index = int(att.get("index", idx))
+            existing = self.vault.get_attachment_record(
+                msg["message_id"], att_index, account=profile.alias
+            )
+            if existing and Path(existing["local_path"]).exists():
+                att["local_path"] = existing["local_path"]
+                att["sha256"] = existing["sha256"]
+                att["size_bytes"] = existing["size_bytes"]
+                continue
+            if not download_media or blocked_redaction:
+                continue
+
+            rname = str(att.get("resource_name") or "").strip()
+            dl_url = str(att.get("download_uri") or att.get("thumbnail_uri") or "").strip()
+            file_name = str(att.get("content_name") or att.get("name") or f"attachment_{att_index}").strip()
+            content_type = str(att.get("content_type") or "application/octet-stream").strip()
+            try:
+                if rname:
+                    blob = self.download_media_bytes(rname, account=profile.alias)
+                    rec_rname = rname
+                elif profile.mode == "web" and dl_url and str(att.get("kind") or "") != "drive":
+                    blob, dl_ctype, ext = self._download_web_attachment_with_profile(
+                        profile, att, cookies=cookies
+                    )
+                    rec_rname = f"web_att:{msg['space_id']}:{att.get('attachment_id') or att_index}"
+                    if not content_type or content_type in ("image/*", "application/octet-stream"):
+                        content_type = dl_ctype
+                        att["content_type"] = dl_ctype
+                    if not Path(file_name).suffix and ext:
+                        file_name = f"{file_name}{ext}"
+                        att["name"] = file_name
+                        att["content_name"] = file_name
+                else:
+                    continue
+
+                rec = self.vault.record_attachment_file(
+                    account=profile.alias,
+                    space_id=msg["space_id"],
+                    message_id=msg["message_id"],
+                    attachment_index=att_index,
+                    resource_name=rec_rname,
+                    file_name=file_name,
+                    content_type=content_type or "application/octet-stream",
+                    data=blob,
+                )
+                att["local_path"] = rec["local_path"]
+                att["sha256"] = rec["sha256"]
+                att["size_bytes"] = rec["size_bytes"]
+                saved += 1
+            except Exception:
+                pass
+        return saved
+
     @staticmethod
     def _extract_web_messages(
         page: Any,
@@ -1828,7 +1979,41 @@ class GoogleChatClient:
         messages: list[dict[str, Any]] = []
         for idx, item in enumerate(raw_items or []):
             text = str(item.get("text") or "").strip()
-            if not text:
+            parsed_attachments: list[dict[str, Any]] = []
+            for a_idx, raw_att in enumerate(item.get("attachments") or []):
+                if not isinstance(raw_att, dict):
+                    continue
+                att_id = str(raw_att.get("attachment_id") or "").strip()
+                drive_id = str(raw_att.get("drive_file_id") or "").strip()
+                dl_uri = str(raw_att.get("download_uri") or "").strip()
+                thumb_uri = str(raw_att.get("thumbnail_uri") or "").strip()
+                alt = str(raw_att.get("alt") or "").strip()
+                name = str(raw_att.get("name") or raw_att.get("content_name") or alt or f"attachment_{a_idx + 1}").strip()
+                content_name = str(raw_att.get("content_name") or name).strip()
+                att_entry: dict[str, Any] = {
+                    "index": int(raw_att.get("index") if raw_att.get("index") is not None else a_idx),
+                    "name": name,
+                    "content_name": content_name,
+                    "content_type": str(raw_att.get("content_type") or "application/octet-stream").strip(),
+                    "resource_name": "",
+                    "drive_file_id": drive_id,
+                    "download_uri": dl_uri,
+                    "thumbnail_uri": thumb_uri,
+                    "source": "web_dom",
+                }
+                if att_id:
+                    att_entry["attachment_id"] = att_id
+                if alt:
+                    att_entry["alt"] = alt
+                if raw_att.get("kind"):
+                    att_entry["kind"] = str(raw_att["kind"])
+                if raw_att.get("width"):
+                    att_entry["width"] = int(raw_att["width"])
+                if raw_att.get("height"):
+                    att_entry["height"] = int(raw_att["height"])
+                parsed_attachments.append(att_entry)
+
+            if not text and not parsed_attachments:
                 continue
             sender_name = str(item.get("sender_name") or "Unknown").strip() or "Unknown"
             raw_ts = str(item.get("create_time") or "").strip()
@@ -1845,8 +2030,12 @@ class GoogleChatClient:
             if raw_mid:
                 mid = raw_mid if raw_mid.startswith("spaces/") else f"{space_id}/messages/{raw_mid}"
             else:
+                att_hash_part = "|".join(
+                    str(a.get("attachment_id") or a.get("drive_file_id") or a.get("download_uri") or a.get("name") or "")
+                    for a in parsed_attachments
+                )
                 digest = hashlib.sha256(
-                    f"{space_id}|{sender_name}|{raw_ts}|{text}".encode("utf-8", errors="ignore")
+                    f"{space_id}|{sender_name}|{raw_ts}|{text}|{att_hash_part}".encode("utf-8", errors="ignore")
                 ).hexdigest()[:20]
                 mid = f"{space_id}/messages/web_{digest}"
 
@@ -1882,7 +2071,7 @@ class GoogleChatClient:
                     "formatted_text": text,
                     "mentions": [],
                     "reactions": parsed_reactions,
-                    "attachments": [],
+                    "attachments": parsed_attachments,
                     "cards": [],
                 }
             )
@@ -2246,6 +2435,7 @@ class GoogleChatClient:
         *,
         max_spaces: int = 30,
         max_messages_per_space: int = 100,
+        download_media: bool = False,
         progress_cb: Callable[[str], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Sync spaces and messages for a `mode='web'` account inside ONE live/fallback browser session."""
@@ -2255,6 +2445,7 @@ class GoogleChatClient:
                 prof,
                 max_spaces=max_spaces,
                 max_messages_per_space=max_messages_per_space,
+                download_media=download_media,
                 progress_cb=progress_cb,
             ),
         )
@@ -2400,6 +2591,7 @@ class GoogleChatClient:
         *,
         max_spaces: int = 30,
         max_messages_per_space: int = 100,
+        download_media: bool = False,
         progress_cb: Callable[[str], None] | None = None,
     ) -> list[dict[str, Any]]:
         if self._is_live_web_profile(profile) and progress_cb is None:
@@ -2409,6 +2601,7 @@ class GoogleChatClient:
                     "account": profile.alias,
                     "max_spaces": int(max_spaces),
                     "max_messages_per_space": int(max_messages_per_space),
+                    "download_media": bool(download_media),
                 },
                 timeout=240.0,
             )
@@ -2418,6 +2611,9 @@ class GoogleChatClient:
         def _op(context: Any, page: Any, transport: str) -> list[dict[str, Any]]:
             from_live = transport in ("twin_bridge", "live_browser_cdp")
             self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
+            live_cookies = (
+                self._collect_web_attachment_cookies(context, page) if download_media else None
+            )
             spaces = self._collect_web_spaces_for_account(
                 context,
                 page,
@@ -2455,6 +2651,7 @@ class GoogleChatClient:
                     added = 0
                     edited = 0
                     omitted = 0
+                    media_saved = 0
                     max_msg_ms = 0
                     for m in msgs:
                         if self.policy.is_message_ignored(m):
@@ -2462,6 +2659,12 @@ class GoogleChatClient:
                             continue
                         if int(m.get("create_time_ms") or 0) > max_msg_ms:
                             max_msg_ms = int(m.get("create_time_ms") or 0)
+                        media_saved += self._hydrate_or_download_attachments(
+                            profile,
+                            m,
+                            download_media=download_media,
+                            cookies=live_cookies,
+                        )
                         res = self.vault.upsert_message(profile.alias, m, account_email=profile.email)
                         if res["status"] == "added":
                             added += 1
@@ -2483,6 +2686,7 @@ class GoogleChatClient:
                             "added": added,
                             "edited": edited,
                             "ignored_omitted": omitted,
+                            "media_saved": media_saved,
                             "synced_at": synced_at,
                         }
                     )

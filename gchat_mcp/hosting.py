@@ -3900,6 +3900,7 @@ class HostingManager:
                     prof,
                     max_spaces=int(payload.get("max_spaces") or 30),
                     max_messages_per_space=int(payload.get("max_messages_per_space") or 100),
+                    download_media=bool(payload.get("download_media", False)),
                 )
             elif op == "fetch_messages_raw":
                 prof = store.get_account(payload.get("account"))
@@ -3925,6 +3926,20 @@ class HostingManager:
                     text=str(payload.get("text") or ""),
                     synthesized_meta=payload.get("synthesized_meta"),
                 )
+            elif op == "download_web_attachment_raw":
+                import base64
+
+                prof = store.get_account(payload.get("account"))
+                att_payload = dict(payload.get("attachment") or {})
+                blob, ctype, ext = cli_obj._download_web_attachment_with_profile(
+                    prof, att_payload
+                )
+                res = {
+                    "b64": base64.b64encode(blob).decode("ascii"),
+                    "content_type": ctype,
+                    "extension": ext,
+                    "size_bytes": len(blob),
+                }
             elif op == "download_voice_message_raw":
                 prof = store.get_account(payload.get("account"))
                 res = cli_obj._web_download_voice_message_once(

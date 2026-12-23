@@ -57,6 +57,35 @@ def infer_audio_extension(content_type: str) -> str:
     return ".mp3"
 
 
+def infer_media_extension(content_type: str, file_name: str = "") -> str:
+    """Map an HTTP Content-Type or filename to a normalized media extension."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    mapping = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "image/svg+xml": ".svg",
+        "image/bmp": ".bmp",
+        "application/pdf": ".pdf",
+        "text/plain": ".txt",
+        "application/json": ".json",
+        "video/mp4": ".mp4",
+        "video/webm": ".webm",
+    }
+    if ct in mapping:
+        return mapping[ct]
+    if ct.startswith("audio/"):
+        return infer_audio_extension(ct)
+    suffix = Path(str(file_name or "").strip()).suffix.lower()
+    if suffix and len(suffix) <= 10:
+        return suffix
+    if ct.startswith("image/"):
+        return ".png"
+    return ".bin"
+
+
 def synthesize_speech_for_voice_message(
     text: str,
     *,
@@ -964,13 +993,21 @@ def select_voice_download_url(
     return ordered[best_idx]
 
 
-def download_authenticated_audio(
+def download_authenticated_url(
     url: str,
     cookies: list[dict[str, Any]],
     *,
     timeout: float = 25.0,
-) -> tuple[bytes, str, str]:
-    """Download an authenticated Google Chat audio attachment using session cookies."""
+    min_bytes: int = 1,
+    reject_html: bool = True,
+    default_content_type: str = "application/octet-stream",
+) -> tuple[bytes, str]:
+    """Download an authenticated Google Chat attachment URL using session cookies."""
+    target = str(url or "").strip()
+    parsed = urllib.parse.urlparse(target)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid attachment download URL: {url!r}")
+
     jar = http.cookiejar.CookieJar()
     for ck in cookies or []:
         if not isinstance(ck, dict):
@@ -1006,12 +1043,40 @@ def download_authenticated_audio(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(jar),
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(target, headers={"User-Agent": "Mozilla/5.0"})
     with opener.open(req, timeout=timeout) as resp:
         data = resp.read()
-        ct = str(resp.headers.get("Content-Type") or "audio/mpeg").split(";")[0].strip().lower()
-    if len(data) < 128:
-        raise RuntimeError(f"Downloaded voice attachment was unexpectedly small ({len(data)} bytes, content-type={ct!r}).")
+        ct = str(resp.headers.get("Content-Type") or default_content_type).split(";")[0].strip().lower()
+    if reject_html and ct.startswith("text/html"):
+        raise RuntimeError(
+            "Authenticated attachment download returned an HTML login/redirect page instead of media bytes."
+        )
+    if len(data) < int(min_bytes):
+        raise RuntimeError(
+            f"Downloaded attachment was unexpectedly small ({len(data)} bytes, content-type={ct!r})."
+        )
+    return data, ct
+
+
+def download_authenticated_audio(
+    url: str,
+    cookies: list[dict[str, Any]],
+    *,
+    timeout: float = 25.0,
+) -> tuple[bytes, str, str]:
+    """Download an authenticated Google Chat audio attachment using session cookies."""
+    try:
+        data, ct = download_authenticated_url(
+            url,
+            cookies,
+            timeout=timeout,
+            min_bytes=128,
+            reject_html=True,
+            default_content_type="audio/mpeg",
+        )
+    except RuntimeError as exc:
+        msg = str(exc).replace("Downloaded attachment was unexpectedly small", "Downloaded voice attachment was unexpectedly small")
+        raise RuntimeError(msg) from exc
     return data, ct, infer_audio_extension(ct)
 
 

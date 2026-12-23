@@ -618,6 +618,7 @@ def get_messages(
     ascending: bool = False,
     limit: int = 50,
     max_age_seconds: int = 300,
+    download_media: bool = False,
 ) -> dict[str, Any]:
     """Read messages from a space (from local vault or live sync; auto-refreshes stale caches)."""
     src = source.strip().lower()
@@ -627,7 +628,7 @@ def get_messages(
     stale_warning = ""
 
     if src == "live":
-        client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=False)
+        client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=download_media)
         effective_source = "live"
     elif src == "auto":
         sp = vault.resolve_space(space, account=account)
@@ -635,7 +636,7 @@ def get_messages(
         needs_refresh = (sp is None) or (age is None) or (eff_max_age == 0) or (age > eff_max_age)
         if needs_refresh:
             try:
-                client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=False)
+                client.sync_space(space, account=account, max_messages=max(limit, 100), download_media=download_media)
                 effective_source = "auto_refreshed"
             except Exception as exc:
                 if sp is None:
@@ -841,10 +842,25 @@ def extract_attachment(
     local_src = Path(rec["local_path"]) if (rec and rec.get("local_path")) else None
     if not local_src or not local_src.exists():
         rname = att.get("resource_name")
-        if not rname:
+        dl_url = str(att.get("download_uri") or att.get("thumbnail_uri") or "").strip()
+        file_name = att.get("content_name") or att.get("name") or "attachment.bin"
+        content_type = att.get("content_type") or "application/octet-stream"
+        if rname:
+            blob = client.download_media_bytes(rname, account=target_msg["account"])
+            rec_rname = rname
+        else:
             prof = store.get_account(target_msg["account"])
-            ctype = str(att.get("content_type") or "").lower()
-            if prof.mode == "web" and ("audio" in ctype or not ctype):
+            ctype = str(content_type).lower()
+            if prof.mode == "web" and dl_url and str(att.get("kind") or "") != "drive":
+                blob, dl_ctype, ext = client.download_web_attachment(
+                    att, account=target_msg["account"]
+                )
+                rec_rname = f"web_att:{target_msg['space_id']}:{att.get('attachment_id') or attachment_index}"
+                if not content_type or content_type in ("image/*", "application/octet-stream"):
+                    content_type = dl_ctype
+                if not Path(str(file_name)).suffix and ext:
+                    file_name = f"{file_name}{ext}"
+            elif prof.mode == "web" and ("audio" in ctype or not ctype):
                 return client.download_voice_message(
                     space=space or target_msg["space_id"],
                     account=target_msg["account"],
@@ -852,16 +868,16 @@ def extract_attachment(
                     output_path=output_path,
                     message_id=message_id,
                 )
-            raise FileNotFoundError("Attachment is not in the local vault and has no downloadable API resource_name.")
-        blob = client.download_media_bytes(rname, account=target_msg["account"])
+            else:
+                raise FileNotFoundError("Attachment is not in the local vault and has no downloadable API resource_name.")
         rec = vault.record_attachment_file(
             account=target_msg["account"],
             space_id=target_msg["space_id"],
             message_id=message_id,
             attachment_index=attachment_index,
-            resource_name=rname,
-            file_name=att.get("content_name") or att.get("name") or "attachment.bin",
-            content_type=att.get("content_type") or "application/octet-stream",
+            resource_name=rec_rname,
+            file_name=file_name,
+            content_type=content_type,
             data=blob,
         )
         local_src = Path(rec["local_path"])

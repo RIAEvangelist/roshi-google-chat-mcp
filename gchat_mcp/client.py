@@ -40,6 +40,16 @@ from .auth import (
     resolve_account_hint,
 )
 from .browser_bridge import LiveBrowserUnavailableError, PersistentCDPBridge
+from .fast_probe import (
+    EXTRACT_SPACE_TAIL_JS,
+    SIDEBAR_PROBE_JS,
+    build_sidebar_probe_specs,
+    compute_delta_hash,
+    default_probe_snapshot_path,
+    load_probe_snapshots,
+    plan_spaces_to_scan,
+    save_probe_snapshots,
+)
 from .mentions_web import (
     compose_message_with_native_mentions,
     normalize_web_markdown_bold,
@@ -786,6 +796,104 @@ class GoogleChatClient:
             "synced_at": synced_at,
         }
 
+    def fast_probe_spaces(
+        self,
+        *,
+        account: str | None = None,
+        hot_spaces: list[str] | tuple[str, ...] = (),
+        force_all: bool = False,
+        max_spaces: int = 30,
+        max_messages_per_space: int = 30,
+        sync_changed_only: bool = True,
+        download_media: bool = False,
+        snapshot_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Run a fast sidebar unread-first + hot-space delta probe for an account.
+
+        In web mode, probes the Google Chat sidebar in ONE JS evaluation, skips dormant spaces
+        with no unread signal when a warm snapshot exists, skips full message extraction when
+        a room's normalized tail hash is unchanged, and falls back to a full sweep whenever
+        `force_all=True`, the sidebar is unavailable, or unmapped unread badges appear.
+        Returns an Emissary-compatible probe payload (`status`, `new_activity`, `any_changed`,
+        `synced_spaces`, `checked_spaces`, `skipped_spaces`, `unseen_incoming`, `errors`).
+        """
+        t0 = time.monotonic()
+        profile = self.store.get_account(account)
+        if self.policy.is_account_ignored(profile.alias, profile.email):
+            raise PermissionError(f"Account {profile.alias!r} is blocked by local privacy ignore policy.")
+
+        if profile.mode == "web":
+            return self._web_fast_probe_account(
+                profile,
+                hot_spaces=list(hot_spaces or ()),
+                force_all=force_all,
+                max_spaces=max_spaces,
+                max_messages_per_space=max_messages_per_space,
+                sync_changed_only=sync_changed_only,
+                download_media=download_media,
+                snapshot_path=snapshot_path,
+            )
+
+        listed = self.list_spaces(account=profile.alias, fetch_all=True)
+        hot_set = {normalize_space_resource(str(s)).lower() for s in hot_spaces if str(s).strip()}
+        hot_names = {str(s).strip().lower() for s in hot_spaces if str(s).strip()}
+        targets = []
+        skipped = []
+        for sp in listed["spaces"]:
+            sid = str(sp.get("space_id") or "")
+            dname = str(sp.get("display_name") or "").lower()
+            if force_all or not hot_set or sid.lower() in hot_set or dname in hot_names:
+                targets.append(sp)
+            else:
+                skipped.append(sid)
+
+        synced_spaces: list[dict[str, Any]] = []
+        changed_spaces: list[str] = []
+        errors: list[dict[str, Any]] = []
+        for sp in targets[: max(1, int(max_spaces))]:
+            sid = str(sp.get("space_id") or "")
+            try:
+                res = self.sync_space(
+                    sid,
+                    account=profile.alias,
+                    max_messages=max_messages_per_space,
+                    download_media=download_media,
+                )
+                synced_spaces.append(
+                    {
+                        "space_id": sid,
+                        "label": str(sp.get("display_name") or sid),
+                        "fetched": int(res.get("fetched") or 0),
+                        "added": int(res.get("added") or 0),
+                        "edited": int(res.get("edited") or 0),
+                        "synced_at": str(res.get("synced_at") or ""),
+                    }
+                )
+                if int(res.get("added") or 0) > 0 or int(res.get("edited") or 0) > 0:
+                    changed_spaces.append(sid)
+            except Exception as exc:
+                errors.append({"space_id": sid, "error": str(exc)})
+
+        elapsed = round(time.monotonic() - t0, 2)
+        return {
+            "status": "ok" if (synced_spaces or not errors) else "error",
+            "account": profile.alias,
+            "mode": profile.mode,
+            "checked_at": now_iso(),
+            "elapsed_seconds": elapsed,
+            "sidebar_probe": {"full_sweep": bool(force_all or not hot_set), "fallback_reason": "rest_api"},
+            "checked_spaces": [s["space_id"] for s in synced_spaces],
+            "skipped_spaces": skipped,
+            "changed_spaces": changed_spaces,
+            "synced_spaces": synced_spaces,
+            "unseen_incoming": [],
+            "unseen_ids": [],
+            "any_changed": bool(changed_spaces),
+            "new_activity": bool(changed_spaces),
+            "any_new_badges": False,
+            "errors": errors,
+        }
+
     def sync_all_spaces(
         self,
         *,
@@ -793,6 +901,8 @@ class GoogleChatClient:
         all_accounts: bool = False,
         max_messages_per_space: int | None = None,
         download_media: bool = True,
+        fast_probe: bool = False,
+        hot_spaces: list[str] | tuple[str, ...] = (),
         progress_cb: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         from .config_store import get_effective_int
@@ -819,13 +929,24 @@ class GoogleChatClient:
                     pass
             if prof.mode == "web":
                 try:
-                    web_results = self._web_sync_account(
-                        prof,
-                        max_messages_per_space=effective_limit,
-                        download_media=download_media,
-                        progress_cb=progress_cb,
-                    )
-                    results.extend(web_results)
+                    if fast_probe:
+                        probe_res = self.fast_probe_spaces(
+                            account=prof.alias,
+                            hot_spaces=list(hot_spaces or ()),
+                            max_messages_per_space=effective_limit,
+                            download_media=download_media,
+                        )
+                        results.extend(probe_res.get("synced_spaces") or [])
+                        for err in probe_res.get("errors") or []:
+                            results.append({"account": prof.alias, **err})
+                    else:
+                        web_results = self._web_sync_account(
+                            prof,
+                            max_messages_per_space=effective_limit,
+                            download_media=download_media,
+                            progress_cb=progress_cb,
+                        )
+                        results.extend(web_results)
                 except Exception as exc:
                     results.append({"account": prof.alias, "space_id": "", "error": str(exc)})
                 continue
@@ -2705,6 +2826,322 @@ class GoogleChatClient:
             profile,
             _op,
             status_text=f"Syncing {profile.alias}…",
+            allow_fresh_tab_retry=True,
+        )
+
+    def _web_fast_probe_account(
+        self,
+        profile: AccountProfile,
+        *,
+        hot_spaces: list[str] | tuple[str, ...] = (),
+        force_all: bool = False,
+        max_spaces: int = 30,
+        max_messages_per_space: int = 30,
+        sync_changed_only: bool = True,
+        download_media: bool = False,
+        snapshot_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        return self._run_with_web_session_retry(
+            profile,
+            lambda prof: self._web_fast_probe_account_once(
+                prof,
+                hot_spaces=list(hot_spaces or ()),
+                force_all=force_all,
+                max_spaces=max_spaces,
+                max_messages_per_space=max_messages_per_space,
+                sync_changed_only=sync_changed_only,
+                download_media=download_media,
+                snapshot_path=snapshot_path,
+            ),
+        )
+
+    def _web_fast_probe_account_once(
+        self,
+        profile: AccountProfile,
+        *,
+        hot_spaces: list[str] | tuple[str, ...] = (),
+        force_all: bool = False,
+        max_spaces: int = 30,
+        max_messages_per_space: int = 30,
+        sync_changed_only: bool = True,
+        download_media: bool = False,
+        snapshot_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        if self._is_live_web_profile(profile) and snapshot_path is None:
+            handled, proxied = self._try_daemon_bridge_execute(
+                "fast_probe_raw",
+                {
+                    "account": profile.alias,
+                    "hot_spaces": list(hot_spaces or ()),
+                    "force_all": bool(force_all),
+                    "max_spaces": int(max_spaces),
+                    "max_messages_per_space": int(max_messages_per_space),
+                    "sync_changed_only": bool(sync_changed_only),
+                    "download_media": bool(download_media),
+                },
+                timeout=180.0,
+            )
+            if handled and isinstance(proxied, dict):
+                return dict(proxied)
+
+        snap_file = (
+            Path(snapshot_path).expanduser()
+            if snapshot_path is not None
+            else default_probe_snapshot_path(self.store.state_dir, profile.alias)
+        )
+        prev_snaps = load_probe_snapshots(snap_file)
+        t0 = time.monotonic()
+
+        def _op(context: Any, page: Any, transport: str) -> dict[str, Any]:
+            from_live = transport in ("twin_bridge", "live_browser_cdp")
+            self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
+            live_cookies = (
+                self._collect_web_attachment_cookies(context, page) if download_media else None
+            )
+            all_spaces = [
+                sp
+                for sp in self._collect_web_spaces_for_account(
+                    context,
+                    page,
+                    profile,
+                    from_live_browser=from_live,
+                    max_spaces=max_spaces,
+                )
+                if not self.policy.is_space_ignored(sp)
+            ]
+
+            probe: dict[str, Any] | None
+            try:
+                raw_probe = page.evaluate(
+                    SIDEBAR_PROBE_JS,
+                    {"specs": build_sidebar_probe_specs(all_spaces)},
+                )
+                probe = raw_probe if isinstance(raw_probe, dict) else None
+            except Exception:
+                probe = None
+
+            selected, skipped, probe_meta = plan_spaces_to_scan(
+                all_spaces,
+                probe,
+                prev_snaps,
+                hot_spaces=hot_spaces,
+                force_all=force_all,
+            )
+
+            next_snaps: dict[str, dict[str, Any]] = {k: dict(v) for k, v in prev_snaps.items()}
+            checked_ids: list[str] = []
+            skipped_ids: list[str] = [str(sp.get("space_id") or "") for sp in skipped if sp.get("space_id")]
+            changed_ids: list[str] = []
+            synced_spaces: list[dict[str, Any]] = []
+            errors: list[dict[str, Any]] = []
+            any_changed = False
+            any_new_badges = False
+            checked_now = now_iso()
+
+            for sp in selected:
+                sid = str(sp.get("space_id") or "")
+                dname = str(sp.get("display_name") or sid)
+                slug = sid.replace("spaces/", "").strip()
+                scan_reasons = list(sp.get("_scan_reasons") or [])
+                prev_entry = prev_snaps.get(sid) or {}
+                checked_ids.append(sid)
+
+                try:
+                    prev_prefix = ""
+                    try:
+                        p_res = page.evaluate(
+                            "() => { const m = document.querySelector('[role=\"main\"]'); return m ? String(m.innerText || '').slice(0, 300) : ''; }"
+                        )
+                        if isinstance(p_res, str):
+                            prev_prefix = p_res
+                    except Exception:
+                        prev_prefix = ""
+
+                    self.vault.upsert_space(profile.alias, sp, account_email=profile.email)
+                    self._navigate_web_space(
+                        page,
+                        profile,
+                        sid,
+                        web_group_id=str(sp.get("web_group_id") or ""),
+                        space_type=str(sp.get("space_type") or ""),
+                    )
+
+                    tail_snap: dict[str, Any] | None = None
+                    try:
+                        raw_tail = page.evaluate(
+                            EXTRACT_SPACE_TAIL_JS,
+                            {"slug": slug, "prevPrefix": prev_prefix},
+                        )
+                        if isinstance(raw_tail, dict):
+                            tail_snap = raw_tail
+                    except Exception:
+                        tail_snap = None
+
+                    if tail_snap is not None and not tail_snap.get("ready"):
+                        next_snaps[sid] = {
+                            **prev_entry,
+                            "name": dname,
+                            "title": str(tail_snap.get("title") or prev_entry.get("title") or ""),
+                            "changed": False,
+                            "badges_changed": False,
+                            "stale": True,
+                            "checked_at": checked_now,
+                        }
+                        continue
+
+                    cur_hash = prev_entry.get("hash", "")
+                    cur_badges = sorted(set((tail_snap or {}).get("unread_badges") or []))
+                    old_badges = sorted(set(prev_entry.get("unread_badges") or []))
+                    badges_changed = bool(
+                        cur_badges != old_badges and any(b for b in cur_badges if b not in old_badges)
+                    )
+                    if badges_changed:
+                        any_new_badges = True
+
+                    tail_text = str((tail_snap or {}).get("tail") or "")
+                    if tail_snap is not None:
+                        cur_hash = compute_delta_hash(tail_text)
+                    old_hash = str(prev_entry.get("hash") or "")
+                    changed = bool(old_hash and cur_hash and cur_hash != old_hash)
+                    cold_cache = not bool(old_hash)
+                    if changed:
+                        any_changed = True
+                        changed_ids.append(sid)
+
+                    should_sync = (
+                        (not sync_changed_only)
+                        or tail_snap is None
+                        or changed
+                        or cold_cache
+                        or badges_changed
+                        or ("unread" in scan_reasons)
+                    )
+
+                    entry_summary: dict[str, Any] = {
+                        "space_id": sid,
+                        "label": self.policy.redact_text(dname),
+                        "reasons": scan_reasons,
+                        "changed": changed,
+                        "badges_changed": badges_changed,
+                        "cold_cache": cold_cache,
+                        "synced": False,
+                        "fetched": 0,
+                        "added": 0,
+                        "edited": 0,
+                    }
+
+                    if should_sync:
+                        msgs = self._extract_web_messages(
+                            page,
+                            profile,
+                            sid,
+                            dname,
+                            limit=max_messages_per_space,
+                        )
+                        added = 0
+                        edited = 0
+                        omitted = 0
+                        media_saved = 0
+                        max_msg_ms = 0
+                        for m in msgs:
+                            if self.policy.is_message_ignored(m):
+                                omitted += 1
+                                continue
+                            if int(m.get("create_time_ms") or 0) > max_msg_ms:
+                                max_msg_ms = int(m.get("create_time_ms") or 0)
+                            media_saved += self._hydrate_or_download_attachments(
+                                profile,
+                                m,
+                                download_media=download_media,
+                                cookies=live_cookies,
+                            )
+                            res = self.vault.upsert_message(profile.alias, m, account_email=profile.email)
+                            if res["status"] == "added":
+                                added += 1
+                            elif res["status"] == "edited":
+                                edited += 1
+                        synced_at = self.vault.touch_space_synced(
+                            profile.alias,
+                            sid,
+                            account_email=profile.email,
+                            display_name=dname,
+                            last_message_ms=max_msg_ms,
+                        )
+                        if (added > 0 or edited > 0) and sid not in changed_ids:
+                            changed_ids.append(sid)
+                            any_changed = True
+                        entry_summary.update(
+                            {
+                                "synced": True,
+                                "fetched": len(msgs),
+                                "added": added,
+                                "edited": edited,
+                                "ignored_omitted": omitted,
+                                "media_saved": media_saved,
+                                "synced_at": synced_at,
+                            }
+                        )
+
+                    next_snaps[sid] = {
+                        "name": dname,
+                        "title": str((tail_snap or {}).get("title") or ""),
+                        "hash": cur_hash,
+                        "changed": changed,
+                        "badges_changed": badges_changed,
+                        "unread_badges": cur_badges,
+                        "tail": tail_text[-1200:] if tail_text else str(prev_entry.get("tail") or ""),
+                        "checked_at": checked_now,
+                    }
+                    synced_spaces.append(entry_summary)
+                except Exception as exc:
+                    errors.append({"space_id": sid, "label": self.policy.redact_text(dname), "error": str(exc)})
+
+            for sp in skipped:
+                sid = str(sp.get("space_id") or "")
+                if not sid:
+                    continue
+                prev_entry = prev_snaps.get(sid) or {}
+                next_snaps[sid] = {
+                    **prev_entry,
+                    "name": str(sp.get("display_name") or prev_entry.get("name") or sid),
+                    "changed": False,
+                    "badges_changed": False,
+                    "skipped_dormant": True,
+                    "checked_at": checked_now,
+                }
+
+            self._persist_context_cookies(context, profile)
+            try:
+                save_probe_snapshots(snap_file, next_snaps)
+            except Exception:
+                pass
+
+            elapsed = round(time.monotonic() - t0, 2)
+            return {
+                "status": "ok" if (synced_spaces or not errors) else "error",
+                "account": profile.alias,
+                "mode": profile.mode,
+                "transport": transport,
+                "checked_at": checked_now,
+                "elapsed_seconds": elapsed,
+                "snapshot_path": str(snap_file),
+                "sidebar_probe": probe_meta,
+                "checked_spaces": checked_ids,
+                "skipped_spaces": skipped_ids,
+                "changed_spaces": changed_ids,
+                "synced_spaces": synced_spaces,
+                "unseen_incoming": [],
+                "unseen_ids": [],
+                "any_changed": any_changed,
+                "new_activity": bool(any_changed or any_new_badges),
+                "any_new_badges": any_new_badges,
+                "errors": errors,
+            }
+
+        return self._run_web_page(
+            profile,
+            _op,
+            status_text=f"Fast-probing {profile.alias}…",
             allow_fresh_tab_retry=True,
         )
 

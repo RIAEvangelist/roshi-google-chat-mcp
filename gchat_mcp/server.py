@@ -1571,7 +1571,10 @@ def test_redaction(sample_text: str) -> dict[str, Any]:
     description=(
         "Add, list, toggle, or delete declarative Google Chat watch/trigger rules "
         "(events: message_added/edited/deleted/mention_received -> actions: reply, react, sync, "
-        "export, webhook, antigravity_task, command). Outgoing messages excluded by default to prevent loops."
+        "export, webhook, antigravity_task, command). Supports optional `cadence` registration "
+        "with roshi-emissary-mcp (https://roshi.emissary.local/) and `auto_star` on the owning "
+        "Antigravity conversation (`ConversationService/UpdateConversation`). Outgoing messages "
+        "excluded by default to prevent loops."
     ),
     annotations=ToolAnnotations(
         title="Manage Watch Rules",
@@ -1598,6 +1601,10 @@ def manage_watch_rules(
     include_outgoing: bool = False,
     cooldown_seconds: int = 10,
     enabled: bool = True,
+    cadence: bool | dict[str, Any] = False,
+    auto_star: bool = False,
+    conversation_id: str | None = None,
+    hot_space: bool = False,
 ) -> dict[str, Any]:
     """Manage declarative watch & trigger rules (`action='list'|'add'|'toggle'|'delete'`)."""
     act = action.strip().lower()
@@ -1622,6 +1629,10 @@ def manage_watch_rules(
             include_outgoing=include_outgoing,
             cooldown_seconds=cooldown_seconds,
             enabled=enabled,
+            cadence=cadence,
+            auto_star=auto_star,
+            conversation_id=conversation_id,
+            hot_space=hot_space,
         )
         return {"status": "created", "rule": rule}
     if act == "toggle":
@@ -1640,8 +1651,8 @@ def manage_watch_rules(
 @mcp.tool(
     title="Manage Google Chat Watcher",
     description=(
-        "Control the live background watcher or run cursor-based one-shot checks "
-        "(`action='status'|'start'|'stop'|'run_once'|'check_new'|'reset_cursor'`)."
+        "Control the live background watcher or run fast sidebar unread-first delta probes / "
+        "cursor-based checks (`action='status'|'start'|'stop'|'run_once'|'fast_probe'|'check_new'|'reset_cursor'`)."
     ),
     annotations=ToolAnnotations(
         title="Manage Google Chat Watcher",
@@ -1657,10 +1668,13 @@ def manage_chat_watcher(
     space: str | None = None,
     poll_interval_seconds: float = 15.0,
     sync_first: bool = True,
+    fast_probe: bool = False,
+    hot_spaces: list[str] | None = None,
+    force_all: bool = False,
     dry_run: bool = False,
     since: str | None = None,
 ) -> dict[str, Any]:
-    """Start, stop, inspect, reset cursor, check new messages, or run watch rules once."""
+    """Start, stop, inspect, fast-probe, reset cursor, check new messages, or run watch rules once."""
     act = action.strip().lower()
     if act == "status":
         return watcher.status()
@@ -1669,14 +1683,25 @@ def manage_chat_watcher(
             poll_interval_seconds=poll_interval_seconds,
             account=account,
             sync_first=sync_first,
+            fast_probe=fast_probe,
+            hot_spaces=hot_spaces,
         )
     if act == "stop":
         return watcher.stop()
+    if act == "fast_probe":
+        return watcher.fast_probe(
+            account=account,
+            hot_spaces=hot_spaces,
+            force_all=force_all,
+            advance_cursor=False,
+        )
     if act == "run_once":
         return watcher.run_once(
             account=account,
             space=space,
             sync_first=sync_first,
+            fast_probe=fast_probe,
+            hot_spaces=hot_spaces,
             dry_run=dry_run,
         )
     if act == "check_new":
@@ -1688,7 +1713,9 @@ def manage_chat_watcher(
         )
     if act == "reset_cursor":
         return watcher.reset_cursor(since=since)
-    raise ValueError("Invalid action. Use 'status', 'start', 'stop', 'run_once', 'check_new', or 'reset_cursor'.")
+    raise ValueError(
+        "Invalid action. Use 'status', 'start', 'stop', 'run_once', 'fast_probe', 'check_new', or 'reset_cursor'."
+    )
 
 
 @mcp.tool(

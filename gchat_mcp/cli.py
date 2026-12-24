@@ -279,16 +279,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_creset.add_argument("--account", default=None, help="Optional account alias override to reset")
 
     # watch
-    p_w = sub.add_parser("watch", help="Run watch rules or scheduled outbox")
+    p_w = sub.add_parser("watch", help="Run watch rules, fast sidebar unread-first probes, or scheduled outbox")
     w_sub = p_w.add_subparsers(dest="w_cmd", required=True)
     w_sub.add_parser("list")
+    p_wp = w_sub.add_parser("probe", help="Run fast sidebar unread-first + hot-space delta probe (Emissary-compatible JSON)")
+    p_wp.add_argument("--account", default=None)
+    p_wp.add_argument("--hot-space", action="append", dest="hot_spaces", default=[])
+    p_wp.add_argument("--all", action="store_true", dest="force_all", help="Sweep all spaces even if dormant with no unread signal")
+    p_wp.add_argument("--always-sync-hot", action="store_true", help="Always extract/sync hot spaces even if tail hash is unchanged")
+    p_wp.add_argument("--download-media", action="store_true")
+    p_wp.add_argument("--advance-cursor", action="store_true")
     p_wo = w_sub.add_parser("run-once")
     p_wo.add_argument("--account", default=None)
     p_wo.add_argument("--dry-run", action="store_true")
     p_wo.add_argument("--no-sync", action="store_true")
+    p_wo.add_argument("--fast-probe", action="store_true")
+    p_wo.add_argument("--hot-space", action="append", dest="hot_spaces", default=[])
     p_wd = w_sub.add_parser("daemon")
     p_wd.add_argument("--interval", type=float, default=15.0)
     p_wd.add_argument("--account", default=None)
+    p_wd.add_argument("--fast-probe", action="store_true")
+    p_wd.add_argument("--hot-space", action="append", dest="hot_spaces", default=[])
 
     # hosting (Local-Only / Intranet LAN Sanctuary Dashboard & Streamable HTTP MCP)
     p_host = sub.add_parser("hosting", help="Manage Local-Only / Intranet (LAN) hosting, Sanctuary Dashboard, and Streamable HTTP MCP")
@@ -665,14 +676,39 @@ def main(argv: list[str] | None = None) -> int:
         if args.w_cmd == "list":
             _print_json(watcher.list_rules())
             return 0
+        if args.w_cmd == "probe":
+            res = watcher.fast_probe(
+                account=args.account,
+                hot_spaces=args.hot_spaces or None,
+                force_all=bool(args.force_all),
+                sync_changed_only=not bool(args.always_sync_hot),
+                download_media=bool(args.download_media),
+                advance_cursor=bool(args.advance_cursor),
+            )
+            _print_json(res)
+            return 0 if res.get("status") == "ok" else 1
         if args.w_cmd == "run-once":
-            _print_json(watcher.run_once(account=args.account, sync_first=not args.no_sync, dry_run=args.dry_run))
+            _print_json(
+                watcher.run_once(
+                    account=args.account,
+                    sync_first=not args.no_sync,
+                    fast_probe=bool(args.fast_probe),
+                    hot_spaces=args.hot_spaces or None,
+                    dry_run=args.dry_run,
+                )
+            )
             return 0
         if args.w_cmd == "daemon":
             print(f"[roshi-google-chat-mcp] Watching every {args.interval}s (Ctrl+C to stop)...", file=sys.stderr)
             try:
                 while True:
-                    res = watcher.run_once(account=args.account, sync_first=True, dry_run=False)
+                    res = watcher.run_once(
+                        account=args.account,
+                        sync_first=True,
+                        fast_probe=bool(args.fast_probe),
+                        hot_spaces=args.hot_spaces or None,
+                        dry_run=False,
+                    )
                     if res["triggered_count"] or (res.get("outbox") or {}).get("due_count"):
                         _print_json(res)
                     time.sleep(max(3.0, args.interval))

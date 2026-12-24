@@ -3902,6 +3902,17 @@ class HostingManager:
                     max_messages_per_space=int(payload.get("max_messages_per_space") or 100),
                     download_media=bool(payload.get("download_media", False)),
                 )
+            elif op == "fast_probe_raw":
+                prof = store.get_account(payload.get("account"))
+                res = cli_obj._web_fast_probe_account_once(
+                    prof,
+                    hot_spaces=list(payload.get("hot_spaces") or ()),
+                    force_all=bool(payload.get("force_all", False)),
+                    max_spaces=int(payload.get("max_spaces") or 30),
+                    max_messages_per_space=int(payload.get("max_messages_per_space") or 30),
+                    sync_changed_only=bool(payload.get("sync_changed_only", True)),
+                    download_media=bool(payload.get("download_media", False)),
+                )
             elif op == "fetch_messages_raw":
                 prof = store.get_account(payload.get("account"))
                 res = cli_obj._web_fetch_messages_once(

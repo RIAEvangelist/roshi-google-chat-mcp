@@ -177,13 +177,30 @@ def test_web_send_message_resolves_space_name_from_live_sidebar_without_headless
     fake_group_loc.count.return_value = 1
     fake_group_loc.is_visible.return_value = True
     fake_page.locator.return_value.first = fake_group_loc
-    fake_page.evaluate.side_effect = lambda script, arg=None: (
-        "https://chat.google.com/u/0/app/chat/TWIN123"
-        if "location.href" in str(script) and "DataTransfer" not in str(script)
-        else {"ok": True, "len": len(arg["text"])} if isinstance(arg, dict) and "text" in arg
-        else {"found": True, "clicked": True, "wasDisabled": False} if "Send message" in str(script)
-        else {"found": True, "cleared": True, "len": 0}
-    )
+    send_state = {"cleared": False}
+
+    def _fake_eval(script: Any, arg: Any = None) -> Any:
+        s = str(script)
+        if "maxTail" in s:
+            if send_state["cleared"]:
+                return {
+                    "checked": True,
+                    "wrong_space": False,
+                    "alert_error": False,
+                    "total_count": 1,
+                    "messages": [{"id": "srv_msg_twin_1", "text": "Slide deck", "has_error": False, "has_retry": False, "pending": False}],
+                }
+            return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": 0, "messages": []}
+        if "location.href" in s and "DataTransfer" not in s:
+            return "https://chat.google.com/u/0/app/chat/TWIN123"
+        if isinstance(arg, dict) and "text" in arg:
+            return {"ok": True, "len": len(arg["text"])}
+        if "Send message" in s:
+            send_state["cleared"] = True
+            return {"found": True, "clicked": True, "wasDisabled": False}
+        return {"found": True, "cleared": True, "len": 0}
+
+    fake_page.evaluate.side_effect = _fake_eval
 
     fake_ctx = mock.MagicMock()
     fake_ctx.cookies.return_value = [{"name": "SAPISID", "value": "live-sapisid", "domain": ".google.com", "path": "/"}]
@@ -1018,4 +1035,168 @@ def test_dm_direct_url_navigation_uses_app_chat_route(tmp_path: Path) -> None:
         wait_until="domcontentloaded",
         timeout=35_000,
     )
+
+
+def test_vault_upsert_space_excludes_header_and_presence_labels(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+
+    chat_vault.upsert_space(
+        "assistant_acct",
+        {"space_id": "spaces/DM_TEST_01", "display_name": "Alice", "space_type": "DIRECT_MESSAGE"},
+        account_email="assistant@example.com",
+    )
+
+    for bogus in ("Go back", "Active", "Away", "Do not disturb", "Active now", "Unread", "Back", "Chat", "", "   ", "spaces/DM_TEST_01"):
+        chat_vault.upsert_space(
+            "assistant_acct",
+            {"space_id": "spaces/DM_TEST_01", "display_name": bogus, "space_type": "DIRECT_MESSAGE"},
+            account_email="assistant@example.com",
+        )
+        sp = chat_vault.resolve_space("spaces/DM_TEST_01", account="assistant_acct")
+        assert sp is not None
+        assert sp["display_name"] == "Alice"
+        raw = json.loads(sp["raw_json"])
+        assert raw["display_name"] == "Alice"
+
+    # Brand-new space with chrome label stores space_id instead of bogus label
+    chat_vault.upsert_space(
+        "assistant_acct",
+        {"space_id": "spaces/DM_NEW_02", "display_name": "Go back", "space_type": "DIRECT_MESSAGE"},
+        account_email="assistant@example.com",
+    )
+    new_sp = chat_vault.resolve_space("spaces/DM_NEW_02", account="assistant_acct")
+    assert new_sp is not None
+    assert new_sp["display_name"] == "spaces/DM_NEW_02"
+
+    # touch_space_synced on missing space never persists "Active" / "Go back"
+    chat_vault.touch_space_synced("assistant_acct", "spaces/DM_TOUCH_03", display_name="Active")
+    touched = chat_vault.resolve_space("spaces/DM_TOUCH_03", account="assistant_acct")
+    assert touched is not None
+    assert touched["display_name"] == "spaces/DM_TOUCH_03"
+
+    # Previously corrupted row heals automatically on next real display_name
+    with chat_vault._connect() as conn:
+        conn.execute(
+            "UPDATE spaces SET display_name = 'Go back' WHERE space_key = ?",
+            ("assistant_acct::spaces/DM_TEST_01",),
+        )
+    chat_vault.upsert_space(
+        "assistant_acct",
+        {"space_id": "spaces/DM_TEST_01", "display_name": "spaces/DM_TEST_01", "space_type": "DIRECT_MESSAGE"},
+    )
+    assert chat_vault.resolve_space("spaces/DM_TEST_01", account="assistant_acct")["display_name"] == "spaces/DM_TEST_01"
+    chat_vault.upsert_space(
+        "assistant_acct",
+        {"space_id": "spaces/DM_TEST_01", "display_name": "Alice", "space_type": "DIRECT_MESSAGE"},
+    )
+    assert chat_vault.resolve_space("spaces/DM_TEST_01", account="assistant_acct")["display_name"] == "Alice"
+
+    # Real names merely containing presence/nav words must NOT be excluded
+    for real_name in ("Active Learning", "Away Team", "Back to Basics"):
+        assert vault.is_excluded_space_display_name(real_name) is False
+
+
+def test_resolve_live_space_target_never_clobbers_vault_name_with_chrome_labels(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    chat_vault = vault.ChatVault(vault_dir=vault_dir, policy=pol)
+
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="assistant_acct",
+            mode="web",
+            email="assistant@example.com",
+            extra={"auth_source": "twin_bridge", "browser": "chrome"},
+        ),
+        make_default=True,
+    )
+    # Seed real display_name WITHOUT web_group_id so _resolve_live_space_target must fall back to sidebar scrape
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/DM_TEST_01", "display_name": "Alice", "space_type": "DIRECT_MESSAGE"},
+        account_email=prof.email,
+    )
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, allow_daemon_proxy=False)
+    fake_page = mock.MagicMock()
+    fake_ctx = mock.MagicMock()
+
+    for chrome_label in ("Go back", "Active", "Away", "Do not disturb"):
+        bad_dom = [
+            {
+                "space_id": "spaces/DM_TEST_01",
+                "web_group_id": "dm/DM_TEST_01",
+                "display_name": chrome_label,
+                "space_type": "DIRECT_MESSAGE",
+            }
+        ]
+        with mock.patch.object(client, "_extract_web_spaces", return_value=bad_dom):
+            sid, gid, stype, name = client._resolve_live_space_target(
+                fake_ctx, fake_page, prof, "spaces/DM_TEST_01", from_live_browser=True
+            )
+            assert (sid, gid, stype, name) == ("spaces/DM_TEST_01", "dm/DM_TEST_01", "DIRECT_MESSAGE", "Alice")
+            sp = chat_vault.resolve_space("spaces/DM_TEST_01", account=prof.alias)
+            assert sp is not None and sp["display_name"] == "Alice"
+
+    # Querying by a UI chrome label must never match a space whose DOM leaked that label
+    leaked_dom = [
+        {
+            "space_id": "spaces/DM_OTHER_99",
+            "web_group_id": "dm/DM_OTHER_99",
+            "display_name": "Go back",
+            "space_type": "DIRECT_MESSAGE",
+        }
+    ]
+    with mock.patch.object(client, "_extract_web_spaces", return_value=leaked_dom):
+        with pytest.raises(LookupError):
+            client._resolve_live_space_target(fake_ctx, fake_page, prof, "Go back", from_live_browser=True)
+        with pytest.raises(LookupError):
+            client._resolve_live_space_target(fake_ctx, fake_page, prof, "Active", from_live_browser=True)
+
+
+def test_extract_web_spaces_js_excludes_header_labels_and_prefers_sidebar() -> None:
+    import shutil
+    import subprocess
+
+    node_exe = shutil.which("node")
+    if not node_exe:
+        pytest.skip("node not installed")
+
+    captured_scripts: list[str] = []
+
+    class _CapturePage:
+        def evaluate(self, script: str) -> Any:
+            captured_scripts.append(script)
+            return []
+
+    GoogleChatClient._extract_web_spaces(_CapturePage())
+    assert len(captured_scripts) == 1
+    js_fn = captured_scripts[0]
+
+    harness = (
+        "const makeEl = (attrs, text, buttons = [], role = '', inMain = false) => ({\n"
+        "  getAttribute: (k) => (k === 'role' ? role : (attrs[k] || '')),\n"
+        "  innerText: text,\n"
+        "  closest: (sel) => (sel === '[role=\"main\"]' && inMain ? {} : null),\n"
+        "  querySelectorAll: (sel) => (sel.includes('button') ? buttons : []),\n"
+        "});\n"
+        "const goBackBtn = { getAttribute: (k) => (k === 'aria-label' ? 'Go back' : ''), innerText: 'Go back' };\n"
+        "const els = [\n"
+        "  makeEl({ 'data-group-id': 'dm/DM_TEST_01', 'aria-label': 'Go back' }, 'Go back\\nActive\\nAlice Main\\nDo not disturb', [goBackBtn], 'main', true),\n"
+        "  makeEl({ 'data-group-id': 'dm/DM_TEST_01', 'aria-label': '' }, 'Away\\nAlice Sidebar', [], '', false),\n"
+        "  makeEl({ 'data-group-id': 'dm/DM_ONLY_CHROME', 'aria-label': 'Go back' }, 'Go back\\nActive\\nAway\\nDo not disturb', [goBackBtn], 'main', true),\n"
+        "];\n"
+        "globalThis.document = { querySelectorAll: () => els };\n"
+        f"const res = ({js_fn})();\n"
+        "console.log(JSON.stringify(res));\n"
+    )
+    proc = subprocess.run([node_exe, "-e", harness], capture_output=True, text=True, timeout=10, check=True)
+    parsed = json.loads(proc.stdout.strip())
+    by_id = {sp["space_id"]: sp for sp in parsed}
+    assert by_id["spaces/DM_TEST_01"]["display_name"] == "Alice Sidebar"
+    assert by_id["spaces/DM_ONLY_CHROME"]["display_name"] == ""
 

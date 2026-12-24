@@ -37,6 +37,55 @@ DEFAULT_VAULT_DIR = Path(
 _RELATIVE_RX = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$", re.IGNORECASE)
 _DATE_ONLY_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+GENERIC_WEB_SPACE_LABELS = frozenset(
+    {
+        "go back",
+        "back",
+        "back to chat",
+        "go back to chat",
+        "go back to home",
+        "active",
+        "active now",
+        "away",
+        "do not disturb",
+        "dnd",
+        "offline",
+        "busy",
+        "in a meeting",
+        "status: active",
+        "status: away",
+        "status: do not disturb",
+        "status: offline",
+        "status: busy",
+        "unread",
+        "chat",
+        "google chat",
+        "home",
+        "mentions",
+        "starred",
+        "direct messages",
+        "spaces",
+        "pinned",
+        "search",
+        "menu",
+        "close",
+        "more options",
+        "new chat",
+        "start a chat",
+        "loading",
+        "loading...",
+        "toggle unread filter",
+        "history is on",
+        "history is off",
+    }
+)
+
+
+def is_excluded_space_display_name(value: str | None) -> bool:
+    """Return True when a space display label is empty or UI header/nav/presence chrome."""
+    norm = re.sub(r"\s+", " ", str(value or "").strip()).lower()
+    return (not norm) or (norm in GENERIC_WEB_SPACE_LABELS)
+
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -277,11 +326,28 @@ class ChatVault:
         if not space_id:
             return
         space_key = f"{account}::{space_id}"
-        display_name = str(
-            space.get("display_name") or space.get("displayName") or space_id
-        )
+        raw_display = str(
+            space.get("display_name") or space.get("displayName") or ""
+        ).strip()
         space_type = str(space.get("space_type") or space.get("spaceType") or space.get("type") or "SPACE")
         with self._connect() as conn:
+            existing_row = conn.execute(
+                "SELECT display_name FROM spaces WHERE space_key = ?",
+                (space_key,),
+            ).fetchone()
+            existing_name = str(existing_row["display_name"] or "").strip() if existing_row else ""
+            if raw_display and raw_display != space_id and not is_excluded_space_display_name(raw_display):
+                display_name = raw_display
+            elif existing_name and not is_excluded_space_display_name(existing_name):
+                display_name = existing_name
+            else:
+                display_name = space_id
+            stored_space = dict(space)
+            stored_space["display_name"] = display_name
+            if "displayName" in stored_space and is_excluded_space_display_name(
+                str(stored_space.get("displayName") or "")
+            ):
+                stored_space["displayName"] = display_name
             conn.execute(
                 """
                 INSERT INTO spaces (
@@ -316,7 +382,7 @@ class ChatVault:
                     int(space.get("last_read_ms") or 0),
                     int(space.get("last_message_ms") or 0),
                     now_iso(),
-                    json.dumps(space, ensure_ascii=False),
+                    json.dumps(stored_space, ensure_ascii=False),
                 ),
             )
 
@@ -333,6 +399,11 @@ class ChatVault:
         """Advance `spaces.last_synced_at` (and `last_message_ms`) after any space sync, creating the row if needed."""
         ts = synced_at or now_iso()
         space_key = f"{account}::{space_id}"
+        clean_display = (
+            display_name.strip()
+            if display_name and not is_excluded_space_display_name(display_name)
+            else space_id
+        )
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -356,11 +427,11 @@ class ChatVault:
                         account,
                         account_email,
                         space_id,
-                        display_name or space_id,
+                        clean_display,
                         "SPACE",
                         int(last_message_ms or 0),
                         ts,
-                        json.dumps({"space_id": space_id, "display_name": display_name or space_id}, ensure_ascii=False),
+                        json.dumps({"space_id": space_id, "display_name": clean_display}, ensure_ascii=False),
                     ),
                 )
         return ts

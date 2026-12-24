@@ -64,18 +64,27 @@ from .reactions_web import (
     list_reactions_on_page,
     resolve_emoji_query,
 )
-from .vault import ChatVault, now_iso, parse_rfc3339_to_ms
+from .vault import (
+    GENERIC_WEB_SPACE_LABELS,
+    ChatVault,
+    is_excluded_space_display_name,
+    now_iso,
+    parse_rfc3339_to_ms,
+)
 from .voice_web import (
     CHECK_COMPOSE_CLEARED_JS,
     CLICK_SEND_BUTTON_JS,
     build_clipboard_paste_js,
+    build_send_match_anchors,
     capture_and_download_voice_on_page,
     dispatch_trusted_web_send,
     download_authenticated_url,
     infer_media_extension,
     poll_compose_cleared,
+    poll_sent_message_confirmed,
     prepare_voice_audio_payload,
     send_native_voice_on_page,
+    snapshot_tail_messages,
     synthesize_speech_for_voice_message,
 )
 
@@ -1869,10 +1878,45 @@ class GoogleChatClient:
 
     @staticmethod
     def _extract_web_spaces(page: Any) -> list[dict[str, Any]]:
-        items = page.evaluate(
+        excluded_json = json.dumps(sorted(GENERIC_WEB_SPACE_LABELS))
+        script = (
             r"""() => {
+                const EXCLUDED = new Set("""
+            + excluded_json
+            + r""");
+                const normLabel = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+                const isExcluded = (s) => {
+                    const n = normLabel(s).toLowerCase();
+                    return !n || EXCLUDED.has(n);
+                };
+                const pickName = (el) => {
+                    const skipTexts = new Set();
+                    if (el.querySelectorAll) {
+                        el.querySelectorAll('button[aria-label], [role="button"][aria-label]').forEach(btn => {
+                            const ba = normLabel(btn.getAttribute('aria-label') || '');
+                            if (isExcluded(ba)) {
+                                if (ba) skipTexts.add(ba.toLowerCase());
+                                const bt = normLabel(btn.innerText || '');
+                                if (bt) skipTexts.add(bt.toLowerCase());
+                            }
+                        });
+                    }
+                    const sources = [el.getAttribute('aria-label') || '', el.innerText || ''];
+                    for (const src of sources) {
+                        const lines = String(src || '')
+                            .split('\n')
+                            .map(normLabel)
+                            .filter(Boolean);
+                        for (const line of lines) {
+                            const low = line.toLowerCase();
+                            if (isExcluded(line) || skipTexts.has(low)) continue;
+                            return line;
+                        }
+                    }
+                    return '';
+                };
+                const byId = new Map();
                 const out = [];
-                const seen = new Set();
                 document.querySelectorAll('[data-group-id], a[href*="/room/"], a[href*="/dm/"], a[href*="/space/"]').forEach(el => {
                     const gid = (el.getAttribute('data-group-id') || '').trim();
                     const href = (el.getAttribute('href') || '').trim();
@@ -1893,24 +1937,39 @@ class GoogleChatClient:
                     }
                     if (!slug) return;
                     const id = 'spaces/' + slug;
-                    const rawLines = (el.getAttribute('aria-label') || el.innerText || '')
-                        .split('\n')
-                        .map(s => s.trim())
-                        .filter(Boolean);
-                    const name = (rawLines[0] || '').replace(/\s+/g, ' ').trim();
-                    if (id && name && !seen.has(id)) {
-                        seen.add(id);
-                        out.push({
+                    const role = (el.getAttribute('role') || '').toLowerCase();
+                    const isMainPane = role === 'main' || Boolean(el.closest && el.closest('[role="main"]'));
+                    const name = pickName(el);
+                    const spaceType = kind === 'dm' ? 'DIRECT_MESSAGE' : 'SPACE';
+                    if (!byId.has(id)) {
+                        const entry = {
                             space_id: id,
                             web_group_id: webGroup,
                             display_name: name,
-                            space_type: kind === 'dm' ? 'DIRECT_MESSAGE' : 'SPACE',
-                        });
+                            space_type: spaceType,
+                            _fromMain: isMainPane,
+                        };
+                        byId.set(id, entry);
+                        out.push(entry);
+                    } else {
+                        const existing = byId.get(id);
+                        const existingBad = isExcluded(existing.display_name);
+                        if (name && (existingBad || (existing._fromMain && !isMainPane))) {
+                            existing.display_name = name;
+                            existing._fromMain = isMainPane;
+                            if (!existing.web_group_id && webGroup) existing.web_group_id = webGroup;
+                            if (existing.space_type !== 'DIRECT_MESSAGE' && spaceType === 'DIRECT_MESSAGE') {
+                                existing.space_type = spaceType;
+                            }
+                        }
                     }
                 });
-                return out;
+                return out
+                    .filter(item => item.display_name || item.web_group_id)
+                    .map(({_fromMain, ...rest}) => rest);
             }"""
         )
+        items = page.evaluate(script)
         return items if isinstance(items, list) else []
 
     def _collect_web_attachment_cookies(self, context: Any, page: Any) -> list[dict[str, Any]]:
@@ -2247,9 +2306,7 @@ class GoogleChatClient:
             pass
         return False
 
-    _GENERIC_WEB_SPACE_LABELS = frozenset(
-        {"go back", "active", "away", "unread", "do not disturb", "back", "chat"}
-    )
+    _GENERIC_WEB_SPACE_LABELS = GENERIC_WEB_SPACE_LABELS
 
     @staticmethod
     def _soft_refresh_parked_web_space(page: Any) -> bool:
@@ -2501,28 +2558,50 @@ class GoogleChatClient:
             self._ensure_chat_loaded(context, page, profile, force_home=True, from_live_browser=from_live_browser)
             live_spaces = self._extract_web_spaces(page)
 
+        vault_by_id = {sp["space_id"]: sp for sp in self._vaulted_web_spaces(profile, limit=200)}
+        sanitized_live: list[dict[str, Any]] = []
         for sp in live_spaces:
-            if not self.policy.is_space_ignored(sp):
-                self.vault.upsert_space(profile.alias, sp, account_email=profile.email)
+            sid = str(sp.get("space_id") or "").strip()
+            item = dict(sp)
+            live_name = str(item.get("display_name") or "").strip()
+            known = vault_by_id.get(sid)
+            known_name = str((known or {}).get("display_name") or "").strip()
+            if is_excluded_space_display_name(live_name):
+                if known_name and not is_excluded_space_display_name(known_name):
+                    item["display_name"] = known_name
+                else:
+                    item["display_name"] = ""
+            sanitized_live.append(item)
+            if not self.policy.is_space_ignored(item):
+                self.vault.upsert_space(profile.alias, item, account_email=profile.email)
 
         candidates = [c for c in (resolved_id, space_id_or_name) if c]
         low_targets = [c.strip().lower() for c in candidates]
         norm_targets = {normalize_space_resource(c).lower() for c in candidates if c.strip()}
 
         # 1. Exact space_id match
-        for sp in live_spaces:
+        for sp in sanitized_live:
             sid = str(sp.get("space_id") or "")
             if sid.lower() in norm_targets or sid.lower() in low_targets:
+                dname = str(sp.get("display_name") or "").strip()
+                if is_excluded_space_display_name(dname):
+                    dname = (
+                        space_name
+                        if space_name and not is_excluded_space_display_name(space_name)
+                        else sid
+                    )
                 return (
                     sid,
                     str(sp.get("web_group_id") or ""),
                     str(sp.get("space_type") or ""),
-                    str(sp.get("display_name") or sid),
+                    dname or sid,
                 )
 
-        # 2. Exact case-insensitive display_name match
-        for sp in live_spaces:
+        # 2. Exact case-insensitive display_name match (never match UI chrome labels)
+        for sp in sanitized_live:
             dname = str(sp.get("display_name") or "").strip()
+            if is_excluded_space_display_name(dname):
+                continue
             if dname.lower() in low_targets:
                 sid = str(sp.get("space_id") or "")
                 return (
@@ -2532,9 +2611,11 @@ class GoogleChatClient:
                     dname or sid,
                 )
 
-        # 3. Substring display_name match
-        for sp in live_spaces:
+        # 3. Substring display_name match (never match UI chrome labels)
+        for sp in sanitized_live:
             dname = str(sp.get("display_name") or "").strip()
+            if is_excluded_space_display_name(dname):
+                continue
             if any(t and t in dname.lower() for t in low_targets):
                 sid = str(sp.get("space_id") or "")
                 return (
@@ -2548,7 +2629,12 @@ class GoogleChatClient:
             raise LookupError(
                 f"Space {space_id_or_name!r} was not found in vault or live Google Chat sidebar for {profile.alias!r}."
             )
-        return resolved_id, web_gid, sp_type, space_name
+        safe_space_name = (
+            space_name
+            if space_name and not is_excluded_space_display_name(space_name)
+            else resolved_id
+        )
+        return resolved_id, web_gid, sp_type, safe_space_name
 
     def _web_sync_account(
         self,
@@ -2627,19 +2713,20 @@ class GoogleChatClient:
             seen.add(sid)
             item = dict(sp)
             known = vault_by_id.get(sid)
+            live_name = str(item.get("display_name") or "").strip()
             if known:
-                live_name = str(item.get("display_name") or "").strip()
                 known_name = str(known.get("display_name") or "").strip()
-                if (
-                    (not live_name or live_name.lower() in self._GENERIC_WEB_SPACE_LABELS)
-                    and known_name
-                    and known_name.lower() not in self._GENERIC_WEB_SPACE_LABELS
-                ):
-                    item["display_name"] = known_name
+                if is_excluded_space_display_name(live_name):
+                    if known_name and not is_excluded_space_display_name(known_name):
+                        item["display_name"] = known_name
+                    else:
+                        item["display_name"] = sid
                 if not item.get("web_group_id") and known.get("web_group_id"):
                     item["web_group_id"] = known["web_group_id"]
                 if not item.get("space_type") and known.get("space_type"):
                     item["space_type"] = known["space_type"]
+            elif is_excluded_space_display_name(live_name):
+                item["display_name"] = sid
             merged.append(item)
 
         for known in vault_spaces:
@@ -2673,7 +2760,7 @@ class GoogleChatClient:
         vault_spaces = self._vaulted_web_spaces(profile, limit=vault_limit)
 
         has_generic_label = any(
-            str(sp.get("display_name") or "").strip().lower() in self._GENERIC_WEB_SPACE_LABELS
+            is_excluded_space_display_name(sp.get("display_name"))
             for sp in live_spaces
         )
         sidebar_looks_collapsed = (
@@ -3358,7 +3445,7 @@ class GoogleChatClient:
 
         text = normalize_web_markdown_bold(text) if text else text
 
-        def _op(context: Any, page: Any, transport: str) -> tuple[str, str, str, bool, int, list[dict[str, Any]]]:
+        def _op(context: Any, page: Any, transport: str) -> tuple[str, str, str, bool, int, list[dict[str, Any]], dict[str, Any]]:
             from_live = transport in ("twin_bridge", "live_browser_cdp")
             self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
             resolved_id, web_gid, sp_type, resolved_name = self._resolve_live_space_target(
@@ -3385,6 +3472,10 @@ class GoogleChatClient:
             slug = resolved_id.replace("spaces/", "").strip()
             box = page.locator('div[role="textbox"][contenteditable="true"]').last
             box.wait_for(state="visible", timeout=20_000)
+
+            # Capture baseline trailing DOM messages before typing/sending so post-send
+            # confirmation proves a NEW message rendered (never false-positives on stale duplicates).
+            pre_send_snapshot = snapshot_tail_messages(page, slug=slug)
 
             def _wait_and_click_send_button() -> tuple[bool, tuple[int, int] | None]:
                 coords: tuple[int, int] | None = None
@@ -3514,10 +3605,36 @@ class GoogleChatClient:
                     except Exception:
                         pass
 
-            self._persist_context_cookies(context, profile)
-            return resolved_id, resolved_name, send_method, compose_cleared, remaining_len, mentions_used
+            confirm_res: dict[str, Any] = {
+                "confirmed": False,
+                "checked": False,
+                "wrong_space": False,
+                "matched_message_id": "",
+                "matching_count": 0,
+                "pre_matching_count": 0,
+                "total_count": 0,
+                "send_error": False,
+                "has_retry": False,
+                "pending": False,
+                "retry_attempted": False,
+            }
+            if compose_cleared:
+                anchors = build_send_match_anchors(text, mentions=mentions_used)
+                confirm_res = poll_sent_message_confirmed(
+                    page,
+                    slug=slug,
+                    anchors=anchors,
+                    pre_snapshot=pre_send_snapshot,
+                    attempts=10,
+                    interval_ms=600,
+                    soft_refresh_cb=self._soft_refresh_parked_web_space,
+                    retry_failed_send=True,
+                )
 
-        resolved_id, space_name, send_method, compose_cleared, remaining_len, mentions_used = self._run_web_page(
+            self._persist_context_cookies(context, profile)
+            return resolved_id, resolved_name, send_method, compose_cleared, remaining_len, mentions_used, confirm_res
+
+        resolved_id, space_name, send_method, compose_cleared, remaining_len, mentions_used, confirm_res = self._run_web_page(
             profile,
             _op,
             status_text=f"Sending to {space_id}…",
@@ -3530,13 +3647,31 @@ class GoogleChatClient:
                 f"The message was NOT marked sent and may still be sitting as an unsent draft in the compose box."
             )
 
+        if not confirm_res.get("confirmed"):
+            raise RuntimeError(
+                f"Google Chat web send could not confirm delivery for {resolved_id}: "
+                f"compose box cleared via {send_method}, but the sent message did not appear in the live message list "
+                f"(checked={confirm_res.get('checked')}, send_error={confirm_res.get('send_error')}, "
+                f"pending={confirm_res.get('pending')}, wrong_space={confirm_res.get('wrong_space')}, "
+                f"retry_attempted={confirm_res.get('retry_attempted')}, "
+                f"matches={confirm_res.get('matching_count')}/{confirm_res.get('pre_matching_count')}). "
+                f"The message was NOT marked sent in the local vault; inspect the live thread before retrying "
+                f"to avoid duplicate sends."
+            )
+
         ts_ms = int(time.time() * 1000)
+        dom_mid = str(confirm_res.get("matched_message_id") or "").strip()
+        if dom_mid:
+            confirmed_mid = dom_mid if dom_mid.startswith("spaces/") else f"{resolved_id}/messages/{dom_mid}"
+        else:
+            confirmed_mid = f"{resolved_id}/messages/web_sent_{ts_ms}"
+
         sent_msg = {
             "account": profile.alias,
             "account_email": profile.email,
             "space_id": resolved_id,
             "space_name": space_name,
-            "message_id": f"{resolved_id}/messages/web_sent_{ts_ms}",
+            "message_id": confirmed_mid,
             "thread_id": "",
             "sender_id": profile.email or profile.alias,
             "sender_name": profile.email or profile.alias,
@@ -3562,6 +3697,9 @@ class GoogleChatClient:
             "space_name": self.policy.redact_text(space_name),
             "send_method": send_method,
             "compose_cleared": compose_cleared,
+            "render_confirmed": True,
+            "confirmed_message_id": confirmed_mid,
+            "send_confirmation": confirm_res,
             "message": self.policy.redact_message(sent_msg)[0],
         }
 

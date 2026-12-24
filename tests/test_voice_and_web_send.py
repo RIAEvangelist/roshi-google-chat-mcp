@@ -671,6 +671,13 @@ def test_web_send_message_recovers_via_trusted_cdp_retry(tmp_path: Path) -> None
             pass
 
         def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                msgs = (
+                    [{"id": "srv_retry_1", "text": "Hello after retry", "has_error": False, "has_retry": False, "pending": False}]
+                    if state["trusted_triggered"]
+                    else []
+                )
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": len(msgs), "messages": msgs}
             if "location.href" in script and "ClipboardEvent" not in script:
                 return self.url
             if "ClipboardEvent" in script:
@@ -927,3 +934,252 @@ def test_cli_parser_voice_commands() -> None:
     assert args_send_voice.cmd == "send"
     assert args_send_voice.voice is True
     assert args_send_voice.voice_profile == "studio"
+
+
+# ----------------------------------------------------------------------
+# 8. Post-Send Live Message-List Confirmation Regression Tests
+# ----------------------------------------------------------------------
+
+
+def _setup_web_send_env(tmp_path: Path, space_id: str, display_name: str = "Test DM") -> tuple[auth.AccountProfile, vault.ChatVault, GoogleChatClient, Any]:
+    store, pol, chat_vault = _make_env(tmp_path)
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="assistant_web",
+            mode="web",
+            email="assistant@example.com",
+            extra={"auth_source": "twin_bridge", "browser": "chrome"},
+        ),
+        make_default=True,
+    )
+    slug = space_id.replace("spaces/", "")
+    chat_vault.upsert_space(
+        prof.alias,
+        {
+            "space_id": space_id,
+            "display_name": display_name,
+            "space_type": "DIRECT_MESSAGE",
+            "web_group_id": f"dm/{slug}",
+        },
+        account_email=prof.email,
+    )
+    fake_ctx = mock.MagicMock()
+    fake_ctx.cookies.return_value = [{"name": "SAPISID", "value": "tok", "domain": ".google.com", "path": "/"}]
+    mock_bridge = mock.MagicMock()
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, cdp_bridge=mock_bridge, allow_daemon_proxy=False)
+    return prof, chat_vault, client, (fake_ctx, mock_bridge)
+
+
+def test_web_send_message_fails_loudly_on_silent_drop_after_compose_clears(tmp_path: Path) -> None:
+    """Reproduces silent web-send drop: compose clears (len=0), yet message never renders in DOM."""
+    space_id = "spaces/SILENT_DROP_1"
+    prof, chat_vault, client, (fake_ctx, mock_bridge) = _setup_web_send_env(tmp_path, space_id)
+
+    class _SilentDropPage:
+        url = f"https://chat.google.com/u/0/app/chat/{space_id.replace('spaces/', '')}"
+
+        def __init__(self) -> None:
+            self.keyboard = mock.MagicMock()
+
+        def locator(self, _sel: str) -> Any:
+            m = mock.MagicMock()
+            m.first.count.return_value = 0
+            return m
+
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": 1, "messages": [{"id": "old_1", "text": "Earlier message", "has_error": False, "has_retry": False, "pending": False}]}
+            if "location.href" in script and "ClipboardEvent" not in script:
+                return self.url
+            if "ClipboardEvent" in script:
+                return {"ok": True, "len": len((arg or {}).get("text") or ""), "url": self.url}
+            if "Send message" in script:
+                return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
+            if "cleared" in script:
+                return {"found": True, "cleared": True, "len": 0}
+            return None
+
+    mock_bridge.run_on_live_tab.side_effect = lambda _b, cb, **_kw: cb(fake_ctx, _SilentDropPage(), "twin_bridge")
+
+    with pytest.raises(RuntimeError, match="did not appear in the live message list"):
+        client._web_send_message_once(prof, space_id, "Dropped silently on the wire")
+
+    assert chat_vault.get_messages(space_id, account=prof.alias, limit=10)["messages"] == []
+
+
+def test_web_send_message_does_not_false_positive_on_preexisting_identical_message(tmp_path: Path) -> None:
+    """An older identical message already in the DOM must never confirm a silently dropped re-send."""
+    space_id = "spaces/DUP_GUARD_1"
+    prof, chat_vault, client, (fake_ctx, mock_bridge) = _setup_web_send_env(tmp_path, space_id)
+
+    class _StaleDupPage:
+        url = f"https://chat.google.com/u/0/app/chat/{space_id.replace('spaces/', '')}"
+
+        def __init__(self) -> None:
+            self.keyboard = mock.MagicMock()
+
+        def locator(self, _sel: str) -> Any:
+            m = mock.MagicMock()
+            m.first.count.return_value = 0
+            return m
+
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                return {
+                    "checked": True,
+                    "wrong_space": False,
+                    "alert_error": False,
+                    "total_count": 1,
+                    "messages": [{"id": "mid_old_1", "text": "Got it!", "has_error": False, "has_retry": False, "pending": False}],
+                }
+            if "location.href" in script and "ClipboardEvent" not in script:
+                return self.url
+            if "ClipboardEvent" in script:
+                return {"ok": True, "len": 7, "url": self.url}
+            if "Send message" in script:
+                return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
+            if "cleared" in script:
+                return {"found": True, "cleared": True, "len": 0}
+            return None
+
+    mock_bridge.run_on_live_tab.side_effect = lambda _b, cb, **_kw: cb(fake_ctx, _StaleDupPage(), "twin_bridge")
+
+    with pytest.raises(RuntimeError, match="matches=1/1"):
+        client._web_send_message_once(prof, space_id, "Got it!")
+
+    assert chat_vault.get_messages(space_id, account=prof.alias, limit=10)["messages"] == []
+
+
+def test_web_send_message_confirms_markdown_and_uses_real_dom_message_id(tmp_path: Path) -> None:
+    """Rendered DOM text (markdown stripped) confirms delivery and replaces fake web_sent_* ID with server ID."""
+    space_id = "spaces/REAL_ID_1"
+    prof, chat_vault, client, (fake_ctx, mock_bridge) = _setup_web_send_env(tmp_path, space_id)
+
+    state = {"sent": False}
+
+    class _ConfirmPage:
+        url = f"https://chat.google.com/u/0/app/chat/{space_id.replace('spaces/', '')}"
+
+        def __init__(self) -> None:
+            self.keyboard = mock.MagicMock()
+
+        def locator(self, _sel: str) -> Any:
+            m = mock.MagicMock()
+            m.first.count.return_value = 0
+            return m
+
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                msgs = (
+                    [{"id": "AMqREAL_42", "text": "Status: All good!", "has_error": False, "has_retry": False, "pending": False}]
+                    if state["sent"]
+                    else []
+                )
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": len(msgs), "messages": msgs}
+            if "location.href" in script and "ClipboardEvent" not in script:
+                return self.url
+            if "ClipboardEvent" in script:
+                return {"ok": True, "len": len((arg or {}).get("text") or ""), "url": self.url}
+            if "Send message" in script:
+                state["sent"] = True
+                return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
+            if "cleared" in script:
+                return {"found": True, "cleared": True, "len": 0}
+            return None
+
+    mock_bridge.run_on_live_tab.side_effect = lambda _b, cb, **_kw: cb(fake_ctx, _ConfirmPage(), "twin_bridge")
+
+    res = client._web_send_message_once(prof, space_id, "**Status:** All _good_!")
+    assert res["status"] == "sent_via_web"
+    assert res["render_confirmed"] is True
+    assert res["confirmed_message_id"] == f"{space_id}/messages/AMqREAL_42"
+    stored = chat_vault.get_messages(space_id, account=prof.alias, limit=10)["messages"]
+    assert len(stored) == 1
+    assert stored[0]["message_id"] == f"{space_id}/messages/AMqREAL_42"
+
+
+def test_poll_sent_message_confirmed_retries_error_once_and_rejects_unverified_states() -> None:
+    # 1. Explicit send error with Retry button clicks Retry ONCE and confirms after recovery
+    polls = {"n": 0, "retried": 0}
+
+    class _RetryOncePage:
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, script: str, _arg: Any = None) -> Any:
+            if "maxTail" in script:
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {
+                        "checked": True,
+                        "wrong_space": False,
+                        "alert_error": False,
+                        "total_count": 1,
+                        "messages": [{"id": "tmp_1", "text": "Hello retry", "has_error": True, "has_retry": True, "pending": False}],
+                    }
+                return {
+                    "checked": True,
+                    "wrong_space": False,
+                    "alert_error": False,
+                    "total_count": 1,
+                    "messages": [{"id": "srv_ok_9", "text": "Hello retry", "has_error": False, "has_retry": False, "pending": False}],
+                }
+            if "retry" in script.lower():
+                polls["retried"] += 1
+                return {"clicked": True}
+            return None
+
+    pre = {"checked": True, "wrong_space": False, "alert_error": False, "total_count": 0, "messages": []}
+    anchors = voice_web.build_send_match_anchors("Hello retry")
+    res_ok = voice_web.poll_sent_message_confirmed(_RetryOncePage(), slug="S1", anchors=anchors, pre_snapshot=pre, attempts=4, interval_ms=1)
+    assert res_ok["confirmed"] is True
+    assert res_ok["retry_attempted"] is True
+    assert res_ok["matched_message_id"] == "srv_ok_9"
+    assert polls["retried"] == 1
+
+    # 2. Eval failure / None result never falsely confirms delivery
+    class _BrokenProbePage:
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, _script: str, _arg: Any = None) -> Any:
+            return None
+
+    res_broken = voice_web.poll_sent_message_confirmed(_BrokenProbePage(), slug="S1", anchors=anchors, pre_snapshot=pre, attempts=2, interval_ms=1)
+    assert res_broken["confirmed"] is False
+    assert res_broken["checked"] is False
+
+    # 3. Stuck "Sending..." pending state never confirms delivery
+    class _PendingPage:
+        def wait_for_timeout(self, _ms: float) -> None:
+            pass
+
+        def evaluate(self, _script: str, _arg: Any = None) -> Any:
+            return {
+                "checked": True,
+                "wrong_space": False,
+                "alert_error": False,
+                "total_count": 1,
+                "messages": [{"id": "tmp_p", "text": "Hello retry", "has_error": False, "has_retry": False, "pending": True}],
+            }
+
+    res_pending = voice_web.poll_sent_message_confirmed(_PendingPage(), slug="S1", anchors=anchors, pre_snapshot=pre, attempts=2, interval_ms=1)
+    assert res_pending["confirmed"] is False
+    assert res_pending["pending"] is True
+
+    # 4. Mention chip expansion (@[Rowan] -> @Assistant Rowan) matches cleanly
+    m_anchors = voice_web.build_send_match_anchors(
+        "Hi @[Rowan]!",
+        mentions=[{"raw": "@[Rowan]", "display_name": "Assistant Rowan"}],
+    )
+    assert "hi @rowan!" in m_anchors
+    assert "hi @assistant rowan!" in m_anchors

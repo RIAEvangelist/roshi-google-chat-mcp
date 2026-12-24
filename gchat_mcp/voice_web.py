@@ -19,6 +19,7 @@ import base64
 import http.cookiejar
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -707,6 +708,336 @@ def dispatch_trusted_web_send(page: Any, *, btn_coords: tuple[int, int] | None =
 
     outcome["cleared"] = False
     return outcome
+
+
+def normalize_send_snippet(text: str) -> str:
+    """Normalize sent or rendered Google Chat message text for resilient post-send matching."""
+    raw = str(text or "").replace("\u00a0", " ")
+    if not raw.strip():
+        return ""
+    raw = re.sub(r"@\[([^\n\]]+)\]", r"@\1", raw)
+    raw = raw.replace("```", " ").replace("`", "")
+    raw = re.sub(r"(?<!\w)~([^~\n]+)~(?!\w)", r"\1", raw)
+    raw = re.sub(r"\*{1,3}([^\n*]+?)\*{1,3}", r"\1", raw)
+    raw = re.sub(r"(?<![A-Za-z0-9_])_{1,2}([^_\n]+?)_{1,2}(?![A-Za-z0-9_])", r"\1", raw)
+    return re.sub(r"\s+", " ", raw).strip().lower()
+
+
+def build_send_match_anchors(
+    text: str,
+    *,
+    mentions: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Build normalized text anchor snippets (including mention-chip expansions) for DOM confirmation."""
+    variants = [str(text or "")]
+    if mentions:
+        expanded = str(text or "")
+        changed = False
+        for m in mentions:
+            if not isinstance(m, dict):
+                continue
+            raw_tok = str(m.get("raw") or "").strip()
+            disp = str(m.get("display_name") or "").lstrip("@").strip()
+            if raw_tok and disp and raw_tok in expanded:
+                expanded = expanded.replace(raw_tok, f"@{disp}")
+                changed = True
+        if changed:
+            variants.append(expanded)
+
+    anchors: list[str] = []
+    for variant in variants:
+        norm = normalize_send_snippet(variant)
+        if not norm:
+            continue
+        if len(norm) > 80:
+            cut = norm[:64]
+            sp_idx = cut.rfind(" ")
+            anchor = (cut[:sp_idx] if sp_idx >= 32 else cut).strip()
+        else:
+            anchor = norm
+        if anchor and anchor not in anchors:
+            anchors.append(anchor)
+    return anchors
+
+
+INSPECT_TAIL_MESSAGES_JS = r"""(arg) => {
+  const targetSlug = String((arg && arg.targetSlug) || '').trim();
+  const maxTail = Math.max(1, Number((arg && arg.maxTail) || 40));
+  const mains = Array.from(document.querySelectorAll('[role="main"]'));
+  const visibleMains = mains.filter((el) => {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {width: 1, height: 1};
+    return r.width > 0 && r.height > 0 && el.getAttribute('aria-hidden') !== 'true';
+  });
+  let scopeRoot = null;
+  if (targetSlug) {
+    const pool = visibleMains.length ? visibleMains : mains;
+    const matched = pool.find((el) => {
+      const dg = String(
+        el.getAttribute('data-group-id')
+        || el.closest?.('[data-group-id]')?.getAttribute('data-group-id')
+        || ''
+      ).trim();
+      return dg && (dg.endsWith('/' + targetSlug) || dg.includes(targetSlug));
+    });
+    if (matched) {
+      scopeRoot = matched;
+    } else if (pool.length) {
+      const active = pool[pool.length - 1];
+      const dg = String(
+        active.getAttribute('data-group-id')
+        || active.closest?.('[data-group-id]')?.getAttribute('data-group-id')
+        || ''
+      ).trim();
+      if (dg && !dg.endsWith('/' + targetSlug) && !dg.includes(targetSlug)) {
+        return {checked: true, wrong_space: true, alert_error: false, total_count: 0, messages: []};
+      }
+      scopeRoot = active;
+    }
+  }
+  if (!scopeRoot) {
+    scopeRoot = (visibleMains.length ? visibleMains[visibleMains.length - 1] : mains[0]) || document;
+  }
+
+  let nodes = Array.from(
+    scopeRoot.querySelectorAll('div[role="group"][data-id], [data-message-multiplat-item-id]')
+  ).filter((el) => !el.closest?.('[role="navigation"]') && el.getAttribute('role') !== 'main');
+
+  if (!nodes.length) {
+    const allCandidates = Array.from(
+      scopeRoot.querySelectorAll('c-wiz[data-topic-id], [data-message-id], [data-created-timestamp]')
+    ).filter((el) => {
+      if (el.closest?.('[role="navigation"]')) return false;
+      const dg = el.closest?.('[data-group-id]');
+      if (dg && dg.getAttribute('role') !== 'main') return false;
+      return true;
+    });
+    nodes = allCandidates.filter((el) => {
+      if (!el.hasAttribute('data-message-id') && el.querySelector?.('[data-message-id]')) {
+        return false;
+      }
+      return true;
+    });
+  }
+  if (!nodes.length) {
+    nodes = Array.from(scopeRoot.querySelectorAll('[role="listitem"]')).filter(
+      (el) => !el.hasAttribute('data-group-id') && !el.closest?.('[role="navigation"]')
+    );
+  }
+
+  const errRx = /message not sent|failed to send|couldn't send|not delivered|tap to retry|click to retry/i;
+  const sendingRx = /(?:^|\s)sending\.\.\.(?:\s|$)/i;
+  const alertError = Array.from(document.querySelectorAll('[role="alert"]')).some((al) =>
+    /message not sent|failed to send|couldn't send|unable to send/i.test(String(al.innerText || al.textContent || ''))
+  );
+
+  const messages = nodes.slice(-maxTail).map((el) => {
+    const nestedMid = el.querySelector ? (el.querySelector('[data-message-id]')?.getAttribute('data-message-id') || '') : '';
+    const mid = String(el.getAttribute('data-message-id') || el.getAttribute('data-id') || nestedMid || '').trim();
+    const bodyEl = el.querySelector ? el.querySelector('[jsname="bgckF"]') : null;
+    const bodyText = bodyEl ? String(bodyEl.innerText || bodyEl.textContent || '') : '';
+    const fullText = String(el.innerText || el.textContent || '');
+    const text = (bodyText || fullText).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
+    const hasRetry = Array.from(el.querySelectorAll ? el.querySelectorAll('button, [role="button"]') : []).some((b) =>
+      /^retry$/i.test(String(b.getAttribute('aria-label') || b.innerText || '').trim())
+    );
+    return {
+      id: mid,
+      text,
+      has_error: errRx.test(fullText),
+      has_retry: hasRetry,
+      pending: sendingRx.test(fullText),
+    };
+  });
+
+  return {
+    checked: true,
+    wrong_space: false,
+    alert_error: alertError,
+    total_count: nodes.length,
+    messages,
+  };
+}"""
+
+
+CLICK_RETRY_SEND_JS = r"""(arg) => {
+  const targetSlug = String((arg && arg.targetSlug) || '').trim();
+  const mains = Array.from(document.querySelectorAll('[role="main"]'));
+  const visibleMains = mains.filter((el) => {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {width: 1, height: 1};
+    return r.width > 0 && r.height > 0 && el.getAttribute('aria-hidden') !== 'true';
+  });
+  let scopeRoot = (visibleMains.length ? visibleMains[visibleMains.length - 1] : mains[0]) || document;
+  if (targetSlug) {
+    const pool = visibleMains.length ? visibleMains : mains;
+    const matched = pool.find((el) => {
+      const dg = String(el.getAttribute('data-group-id') || el.closest?.('[data-group-id]')?.getAttribute('data-group-id') || '').trim();
+      return dg && (dg.endsWith('/' + targetSlug) || dg.includes(targetSlug));
+    });
+    if (matched) scopeRoot = matched;
+  }
+  const btns = Array.from(scopeRoot.querySelectorAll('button, [role="button"]')).filter((b) =>
+    /^retry$/i.test(String(b.getAttribute('aria-label') || b.innerText || '').trim()) &&
+    !b.disabled &&
+    b.getAttribute('aria-disabled') !== 'true'
+  );
+  if (!btns.length) return {clicked: false};
+  btns[btns.length - 1].click();
+  return {clicked: true};
+}"""
+
+
+def snapshot_tail_messages(
+    page: Any,
+    *,
+    slug: str = "",
+    max_tail: int = 40,
+) -> dict[str, Any]:
+    """Read a lightweight snapshot of the active space's trailing DOM messages."""
+    try:
+        res = page.evaluate(
+            INSPECT_TAIL_MESSAGES_JS,
+            {"targetSlug": str(slug or "").strip(), "maxTail": int(max_tail)},
+        )
+    except Exception:
+        return {"checked": False, "wrong_space": False, "alert_error": False, "total_count": 0, "messages": []}
+    if not isinstance(res, dict) or res.get("checked") is not True:
+        return {"checked": False, "wrong_space": False, "alert_error": False, "total_count": 0, "messages": []}
+    return res
+
+
+def _evaluate_send_confirmation(
+    pre_snapshot: dict[str, Any],
+    cur_snapshot: dict[str, Any],
+    anchors: list[str],
+) -> dict[str, Any]:
+    pre_ok = isinstance(pre_snapshot, dict) and pre_snapshot.get("checked") is True
+    cur_ok = isinstance(cur_snapshot, dict) and cur_snapshot.get("checked") is True
+    if not cur_ok:
+        return {
+            "confirmed": False,
+            "checked": False,
+            "wrong_space": False,
+            "matched_message_id": "",
+            "matching_count": 0,
+            "pre_matching_count": 0,
+            "total_count": 0,
+            "send_error": False,
+            "has_retry": False,
+            "pending": False,
+        }
+    if cur_snapshot.get("wrong_space") is True:
+        return {
+            "confirmed": False,
+            "checked": True,
+            "wrong_space": True,
+            "matched_message_id": "",
+            "matching_count": 0,
+            "pre_matching_count": 0,
+            "total_count": int(cur_snapshot.get("total_count") or 0),
+            "send_error": False,
+            "has_retry": False,
+            "pending": False,
+        }
+
+    pre_msgs = [m for m in (pre_snapshot.get("messages") or []) if isinstance(m, dict)] if pre_ok else []
+    cur_msgs = [m for m in (cur_snapshot.get("messages") or []) if isinstance(m, dict)]
+    pre_all_ids = {str(m.get("id") or "").strip() for m in pre_msgs if str(m.get("id") or "").strip()}
+
+    def _matches(msg: dict[str, Any]) -> bool:
+        norm = normalize_send_snippet(str(msg.get("text") or ""))
+        return bool(anchors and norm and any(a in norm for a in anchors))
+
+    pre_matches = [m for m in pre_msgs if _matches(m)]
+    cur_matches = [m for m in cur_msgs if _matches(m)]
+    pre_match_count = len(pre_matches)
+    cur_match_count = len(cur_matches)
+    new_id_matches = [
+        m
+        for m in cur_matches
+        if str(m.get("id") or "").strip() and str(m.get("id") or "").strip() not in pre_all_ids
+    ]
+
+    is_new = bool(pre_ok and (new_id_matches or (cur_match_count > pre_match_count)))
+    target = new_id_matches[-1] if new_id_matches else (cur_matches[-1] if (is_new and cur_matches) else None)
+    alert_error = bool(cur_snapshot.get("alert_error"))
+    node_error = bool(target and target.get("has_error"))
+    send_error = bool(alert_error or node_error)
+    has_retry = bool(target and target.get("has_retry"))
+    pending = bool(target and target.get("pending"))
+    matched_id = str(target.get("id") or "").strip() if target else ""
+    confirmed = bool(is_new and not send_error and not pending)
+
+    return {
+        "confirmed": confirmed,
+        "checked": True,
+        "wrong_space": False,
+        "pre_baseline_missing": not pre_ok,
+        "matched_message_id": matched_id,
+        "matching_count": cur_match_count,
+        "pre_matching_count": pre_match_count,
+        "total_count": int(cur_snapshot.get("total_count") or len(cur_msgs)),
+        "send_error": send_error,
+        "has_retry": has_retry,
+        "pending": pending,
+    }
+
+
+def poll_sent_message_confirmed(
+    page: Any,
+    *,
+    slug: str,
+    anchors: list[str],
+    pre_snapshot: dict[str, Any],
+    attempts: int = 10,
+    interval_ms: int = 600,
+    soft_refresh_cb: Any = None,
+    retry_failed_send: bool = True,
+) -> dict[str, Any]:
+    """Confirm that a newly sent message actually renders in the live message list without send errors."""
+    total_attempts = max(1, int(attempts))
+    mid_attempt = total_attempts // 2
+    retry_attempted = False
+    last_eval: dict[str, Any] = {
+        "confirmed": False,
+        "checked": False,
+        "wrong_space": False,
+        "matched_message_id": "",
+        "matching_count": 0,
+        "pre_matching_count": 0,
+        "total_count": 0,
+        "send_error": False,
+        "has_retry": False,
+        "pending": False,
+        "retry_attempted": False,
+    }
+
+    for idx in range(total_attempts):
+        if idx > 0 and idx == mid_attempt and callable(soft_refresh_cb):
+            try:
+                soft_refresh_cb(page)
+            except Exception:
+                pass
+        page.wait_for_timeout(interval_ms)
+        cur_snap = snapshot_tail_messages(page, slug=slug)
+        ev = _evaluate_send_confirmation(pre_snapshot, cur_snap, anchors)
+        ev["retry_attempted"] = retry_attempted
+        last_eval = ev
+        if ev["confirmed"]:
+            return ev
+        if (
+            retry_failed_send
+            and not retry_attempted
+            and ev.get("send_error")
+            and ev.get("has_retry")
+        ):
+            try:
+                r_res = page.evaluate(CLICK_RETRY_SEND_JS, {"targetSlug": str(slug or "").strip()})
+                if isinstance(r_res, dict) and r_res.get("clicked"):
+                    retry_attempted = True
+                    last_eval["retry_attempted"] = True
+            except Exception:
+                pass
+    return last_eval
 
 
 def microphone_permission_error_payload(

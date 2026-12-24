@@ -242,6 +242,7 @@ def test_web_send_message_once_populates_mentions_when_native_used(tmp_path: Pat
         def __init__(self) -> None:
             self.client = mock.MagicMock()
             self.keyboard = mock.MagicMock()
+            self.sent = False
 
         def locator(self, _sel: str) -> Any:
             m = mock.MagicMock()
@@ -252,9 +253,17 @@ def test_web_send_message_once_populates_mentions_when_native_used(tmp_path: Pat
             pass
 
         def evaluate(self, script: str, _arg: Any = None) -> Any:
+            if "maxTail" in script:
+                msgs = (
+                    [{"id": "srv_mention_1", "text": "Hi @JZ's Rowan!", "has_error": False, "has_retry": False, "pending": False}]
+                    if self.sent
+                    else []
+                )
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": len(msgs), "messages": msgs}
             if "location.href" in script and "ClipboardEvent" not in script:
                 return self.url
             if "Send message" in script:
+                self.sent = True
                 return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
             if "cleared" in script:
                 return {"found": True, "cleared": True, "len": 0}
@@ -382,6 +391,8 @@ def test_clipboard_paste_fallback_strips_accidental_mention_brackets(tmp_path: P
         def __init__(self) -> None:
             self.client = mock.MagicMock()
             self.keyboard = mock.MagicMock()
+            self.last_text = ""
+            self.sent = False
 
         def locator(self, _sel: str) -> Any:
             m = mock.MagicMock()
@@ -392,12 +403,21 @@ def test_clipboard_paste_fallback_strips_accidental_mention_brackets(tmp_path: P
             pass
 
         def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                msgs = (
+                    [{"id": "srv_strip_1", "text": self.last_text, "has_error": False, "has_retry": False, "pending": False}]
+                    if self.sent
+                    else []
+                )
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": len(msgs), "messages": msgs}
             if "ClipboardEvent" in script:
                 pasted_args.append(arg)
-                return {"ok": True, "len": len((arg or {}).get("text") or "")}
+                self.last_text = str((arg or {}).get("text") or "")
+                return {"ok": True, "len": len(self.last_text)}
             if "location.href" in script:
                 return self.url
             if "Send message" in script:
+                self.sent = True
                 return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
             if "cleared" in script:
                 return {"found": True, "cleared": True, "len": 0}
@@ -504,6 +524,8 @@ def test_web_send_message_and_dry_run_normalize_markdown_bold(tmp_path: Path) ->
         def __init__(self) -> None:
             self.client = mock.MagicMock()
             self.keyboard = mock.MagicMock()
+            self.last_text = ""
+            self.sent = False
 
         def locator(self, _sel: str) -> Any:
             m = mock.MagicMock()
@@ -514,12 +536,21 @@ def test_web_send_message_and_dry_run_normalize_markdown_bold(tmp_path: Path) ->
             pass
 
         def evaluate(self, script: str, arg: Any = None) -> Any:
+            if "maxTail" in script:
+                msgs = (
+                    [{"id": "srv_strip_1", "text": self.last_text, "has_error": False, "has_retry": False, "pending": False}]
+                    if self.sent
+                    else []
+                )
+                return {"checked": True, "wrong_space": False, "alert_error": False, "total_count": len(msgs), "messages": msgs}
             if "ClipboardEvent" in script:
                 pasted_args.append(arg)
-                return {"ok": True, "len": len((arg or {}).get("text") or "")}
+                self.last_text = str((arg or {}).get("text") or "")
+                return {"ok": True, "len": len(self.last_text)}
             if "location.href" in script:
                 return self.url
             if "Send message" in script:
+                self.sent = True
                 return {"found": True, "clicked": True, "wasDisabled": False, "x": 800, "y": 600}
             if "cleared" in script:
                 return {"found": True, "cleared": True, "len": 0}

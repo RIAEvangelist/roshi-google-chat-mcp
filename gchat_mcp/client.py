@@ -1993,6 +1993,93 @@ class GoogleChatClient:
             )
         return []
 
+    @staticmethod
+    def _candidate_web_attachment_urls(attachment: dict[str, Any]) -> list[str]:
+        """Return ordered deduplicated candidate download URLs, preferring full-resolution `=s0` for lh3 images."""
+        dl = str(attachment.get("download_uri") or "").strip()
+        thumb = str(attachment.get("thumbnail_uri") or "").strip()
+        candidates: list[str] = []
+
+        def _add(url: str) -> None:
+            u = str(url or "").strip()
+            if u and u not in candidates:
+                candidates.append(u)
+
+        for raw in (dl, thumb):
+            if not raw:
+                continue
+            if re.search(r"lh3\.googleusercontent\.com/(?:chat_attachment|p)/|googleusercontent\.com/chat_attachment/", raw, re.IGNORECASE):
+                m = re.match(r"^([^?#]+)(.*)$", raw)
+                if m:
+                    base = re.sub(r"=(?:[whs]\d+|d|rw|no)(?:-[A-Za-z0-9_]+)*$", "", m.group(1), flags=re.IGNORECASE)
+                    _add(f"{base}=s0{m.group(2)}")
+            _add(raw)
+        return candidates
+
+    @staticmethod
+    def _download_from_candidate_urls(
+        urls: list[str],
+        cookies: list[dict[str, Any]],
+        *,
+        raw_name: str,
+    ) -> tuple[bytes, str, str]:
+        last_exc: Exception | None = None
+        for u in urls:
+            try:
+                blob, ctype = download_authenticated_url(
+                    u,
+                    cookies,
+                    min_bytes=1,
+                    reject_html=True,
+                )
+                return blob, ctype, infer_media_extension(ctype, raw_name)
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise FileNotFoundError("Web attachment has no downloadable URL.")
+
+    @staticmethod
+    def _browser_fetch_web_attachment(
+        page: Any,
+        urls: list[str],
+        *,
+        raw_name: str,
+    ) -> tuple[bytes, str, str] | None:
+        """Fallback: fetch attachment bytes directly inside the authenticated Google Chat browser page."""
+        import base64
+
+        if page is None or not hasattr(page, "evaluate"):
+            return None
+        for u in urls:
+            try:
+                res = page.evaluate(
+                    """async (targetUrl) => {
+                        const resp = await fetch(targetUrl, { credentials: 'include' });
+                        if (!resp.ok) return { ok: false, status: resp.status };
+                        const ct = String(resp.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+                        if (ct.startsWith('text/html')) return { ok: false, html: true, status: resp.status };
+                        const buf = await resp.arrayBuffer();
+                        const bytes = new Uint8Array(buf);
+                        if (!bytes.length) return { ok: false, empty: true };
+                        let bin = '';
+                        const chunk = 0x8000;
+                        for (let i = 0; i < bytes.length; i += chunk) {
+                            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                        }
+                        return { ok: true, content_type: ct, b64: btoa(bin) };
+                    }""",
+                    u,
+                )
+                if isinstance(res, dict) and res.get("ok") and res.get("b64"):
+                    blob = base64.b64decode(str(res["b64"]))
+                    ctype = str(res.get("content_type") or "application/octet-stream")
+                    if blob:
+                        return blob, ctype, infer_media_extension(ctype, raw_name)
+            except Exception:
+                continue
+        return None
+
     def _download_web_attachment_with_profile(
         self,
         profile: AccountProfile,
@@ -2000,10 +2087,8 @@ class GoogleChatClient:
         *,
         cookies: list[dict[str, Any]] | None = None,
     ) -> tuple[bytes, str, str]:
-        target_url = str(
-            attachment.get("download_uri") or attachment.get("thumbnail_uri") or ""
-        ).strip()
-        if not target_url:
+        urls = self._candidate_web_attachment_urls(attachment)
+        if not urls:
             raise FileNotFoundError("Web attachment has no downloadable URL.")
 
         raw_name = str(
@@ -2012,13 +2097,7 @@ class GoogleChatClient:
         cookie_list = list(cookies) if cookies is not None else self.store.load_cookies_list(profile)
         if cookie_list:
             try:
-                blob, ctype = download_authenticated_url(
-                    target_url,
-                    cookie_list,
-                    min_bytes=1,
-                    reject_html=True,
-                )
-                return blob, ctype, infer_media_extension(ctype, raw_name)
+                return self._download_from_candidate_urls(urls, cookie_list, raw_name=raw_name)
             except Exception:
                 if cookies is not None:
                     raise
@@ -2040,26 +2119,28 @@ class GoogleChatClient:
                 ext = str(proxied.get("extension") or infer_media_extension(ctype, raw_name))
                 return blob, ctype, ext
 
-        def _op(context: Any, page: Any, transport: str) -> list[dict[str, Any]]:
+        def _op(context: Any, page: Any, transport: str) -> tuple[list[dict[str, Any]], tuple[bytes, str, str] | None]:
             from_live = transport in ("twin_bridge", "live_browser_cdp")
             self._ensure_chat_loaded(context, page, profile, from_live_browser=from_live)
             live_cookies = self._collect_web_attachment_cookies(context, page)
             self._persist_context_cookies(context, profile)
-            return live_cookies
+            try:
+                return live_cookies, self._download_from_candidate_urls(
+                    urls, live_cookies, raw_name=raw_name
+                )
+            except Exception:
+                fetched = self._browser_fetch_web_attachment(page, urls, raw_name=raw_name)
+                return live_cookies, fetched
 
-        live_cookies = self._run_web_page(
+        live_cookies, downloaded = self._run_web_page(
             profile,
             _op,
             status_text="Refreshing cookies for chat attachment…",
             allow_fresh_tab_retry=True,
         )
-        blob, ctype = download_authenticated_url(
-            target_url,
-            live_cookies,
-            min_bytes=1,
-            reject_html=True,
-        )
-        return blob, ctype, infer_media_extension(ctype, raw_name)
+        if downloaded is not None:
+            return downloaded
+        return self._download_from_candidate_urls(urls, live_cookies, raw_name=raw_name)
 
     def download_web_attachment(
         self,
@@ -2097,13 +2178,18 @@ class GoogleChatClient:
                 att["local_path"] = existing["local_path"]
                 att["sha256"] = existing["sha256"]
                 att["size_bytes"] = existing["size_bytes"]
+                if (
+                    not att.get("content_type")
+                    or att.get("content_type") in ("image/*", "application/octet-stream")
+                ) and existing.get("content_type"):
+                    att["content_type"] = existing["content_type"]
                 continue
             if not download_media or blocked_redaction:
                 continue
 
             rname = str(att.get("resource_name") or "").strip()
             dl_url = str(att.get("download_uri") or att.get("thumbnail_uri") or "").strip()
-            file_name = str(att.get("content_name") or att.get("name") or f"attachment_{att_index}").strip()
+            file_name = str(att.get("content_name") or att.get("name") or f"attachment_{att_index}").strip().rstrip(".")
             content_type = str(att.get("content_type") or "application/octet-stream").strip()
             try:
                 if rname:

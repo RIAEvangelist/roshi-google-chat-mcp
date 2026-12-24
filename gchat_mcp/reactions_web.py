@@ -360,6 +360,43 @@ const __extractReactionChipsWithNodes = (scope) => {
   return out;
 };
 
+const __queryAllDeep = (root, selector) => {
+  const out = [];
+  if (!root || !root.querySelectorAll) return out;
+  const seen = new Set();
+  const visit = (node) => {
+    if (!node || !node.querySelectorAll) return;
+    try {
+      for (const el of node.querySelectorAll(selector)) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          out.push(el);
+        }
+      }
+    } catch (e) {}
+    try {
+      for (const el of node.querySelectorAll('*')) {
+        if (el && el.shadowRoot) visit(el.shadowRoot);
+      }
+    } catch (e) {}
+  };
+  visit(root);
+  return out;
+};
+
+const __closestDeep = (node, selector) => {
+  let cur = node;
+  while (cur) {
+    if (cur.closest) {
+      const hit = cur.closest(selector);
+      if (hit) return hit;
+    }
+    const root = cur.getRootNode ? cur.getRootNode() : null;
+    cur = root && root.host ? root.host : null;
+  }
+  return null;
+};
+
 const __collectCandidateMessages = (targetSlug) => {
   const mains = Array.from(document.querySelectorAll('[role="main"]'));
   const visibleMains = mains.filter((el) => {
@@ -486,6 +523,28 @@ const __normalizeAttachmentUrl = (raw) => {
   }
 };
 
+const __buildFullResAttachmentUrl = (url) => {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (!/lh3\.googleusercontent\.com\/(?:chat_attachment|p)\//i.test(s) && !/googleusercontent\.com\/chat_attachment\//i.test(s)) {
+    return s;
+  }
+  const m = s.match(/^([^?#]+)(.*)$/);
+  if (!m) return s;
+  const base = m[1].replace(/=(?:[whs]\d+|d|rw|no)(?:-[A-Za-z0-9_]+)*$/i, '');
+  return base + '=s0' + (m[2] || '');
+};
+
+const __inferImageContentType = (fileName) => {
+  const low = String(fileName || '').trim().toLowerCase();
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  if (low.endsWith('.svg')) return 'image/svg+xml';
+  return 'image/*';
+};
+
 const __extractAttachmentIdFromUrl = (url) => {
   const s = String(url || '');
   if (!s) return '';
@@ -506,9 +565,9 @@ const __extractDriveFileIdFromUrl = (url) => {
 };
 
 const __isIgnoredAttachmentNode = (node) => {
-  if (!node || !node.closest) return true;
-  if (node.closest('div.dIC9Jb, [aria-label*="reaction" i], [role="toolbar"]')) return true;
-  if (node.closest('[data-member-id], [data-hovercard-id], [data-avatar]')) return true;
+  if (!node) return true;
+  if (__closestDeep(node, 'div.dIC9Jb, [aria-label*="reaction" i], [role="toolbar"]')) return true;
+  if (__closestDeep(node, '[data-member-id], [data-hovercard-id], [data-avatar]')) return true;
   return false;
 };
 
@@ -522,35 +581,40 @@ const __extractMessageAttachments = (el, scope) => {
   const seenKeys = new Set();
 
   for (const root of roots) {
-    const imgs = Array.from(
-      root.querySelectorAll(
-        'img[src*="chat_attachment"], img[src*="get_attachment_url"], img[data-attachment-id], [aria-label*="attachment" i] img, [data-tooltip*="Download" i] img'
-      )
+    const imgs = __queryAllDeep(
+      root,
+      'img[src*="chat_attachment"], img[src*="get_attachment_url"], img[src*="lh3.googleusercontent.com"], img[src*="googleusercontent.com"], img[data-attachment-id], img.HQLhSc, [aria-label*="attachment" i] img, [aria-label^="Image," i] img, [data-tooltip*="Download" i] img, [data-action="7"] img'
     );
     for (const im of imgs) {
       if (__isIgnoredAttachmentNode(im)) continue;
       const rawSrc = String(im.getAttribute('src') || im.currentSrc || '').trim();
       const url = __normalizeAttachmentUrl(rawSrc);
+      if (!url) continue;
       const explicitId = String(
         im.getAttribute('data-attachment-id')
-        || im.closest('[data-attachment-id]')?.getAttribute('data-attachment-id')
+        || __closestDeep(im, '[data-attachment-id]')?.getAttribute('data-attachment-id')
         || ''
       ).trim();
       const attId = explicitId || __extractAttachmentIdFromUrl(url);
-      const isStrongAttUrl = /chat_attachment|get_attachment_url/i.test(url);
+      const isStrongAttUrl = /chat_attachment|get_attachment_url/i.test(url) || Boolean(explicitId);
       if (!isStrongAttUrl && (/emoji|fonts\.gstatic\.com\/s\/e\//i.test(url) || im.hasAttribute('data-emoji'))) {
         continue;
       }
-      if (!isStrongAttUrl && (/googleusercontent\.com\/a\/|googleusercontent\.com\/a-/i.test(url))) {
+      if (!isStrongAttUrl && (/googleusercontent\.com\/(?:a|a-|ogw)\//i.test(url))) {
+        continue;
+      }
+      if (!isStrongAttUrl && (/gstatic\.com\/|googleusercontent\.com\/proxy\//i.test(url))) {
         continue;
       }
       const w = Number(im.naturalWidth || im.getAttribute('width') || 0);
       const h = Number(im.naturalHeight || im.getAttribute('height') || 0);
       if (!isStrongAttUrl && w > 0 && w <= 24 && h > 0 && h <= 24) continue;
 
-      const wrapLink = im.closest('a[href]');
+      const wrapLink = __closestDeep(im, 'a[href]');
       const linkUrl = wrapLink ? __normalizeAttachmentUrl(wrapLink.getAttribute('href')) : '';
-      const dlUrl = linkUrl && /chat_attachment|get_attachment_url/i.test(linkUrl) ? linkUrl : url;
+      const dlUrl = (linkUrl && /chat_attachment|get_attachment_url/i.test(linkUrl))
+        ? linkUrl
+        : (__buildFullResAttachmentUrl(url) || url);
       const dedupKey = attId || dlUrl || url;
       if (!dedupKey || seenKeys.has(dedupKey)) continue;
       seenKeys.add(dedupKey);
@@ -558,13 +622,14 @@ const __extractMessageAttachments = (el, scope) => {
       const alt = String(im.getAttribute('alt') || '').trim();
       const dataName = String(
         im.getAttribute('data-filename')
-        || im.closest('[data-filename]')?.getAttribute('data-filename')
+        || __closestDeep(im, '[data-filename]')?.getAttribute('data-filename')
         || ''
       ).trim();
-      const aria = String(im.closest('[aria-label]')?.getAttribute('aria-label') || '').trim();
+      const rawAria = String(__closestDeep(im, '[aria-label]')?.getAttribute('aria-label') || '').trim();
+      const cleanAria = rawAria.replace(/^Image,\s*/i, '').replace(/\.$/, '').trim();
       const label = dataName
         || (alt && !/^(image|uploaded image|attachment|screenshot)$/i.test(alt) ? alt : '')
-        || (aria && aria.length <= 120 && !/reaction/i.test(aria) ? aria : '');
+        || (cleanAria && cleanAria.length <= 120 && !/reaction/i.test(cleanAria) ? cleanAria : '');
       const fileName = label || (attId ? ('image_' + attId.slice(0, 16) + '.png') : ('image_' + (out.length + 1) + '.png'));
 
       out.push({
@@ -572,7 +637,7 @@ const __extractMessageAttachments = (el, scope) => {
         kind: 'image',
         name: fileName,
         content_name: fileName,
-        content_type: 'image/*',
+        content_type: __inferImageContentType(fileName),
         attachment_id: attId,
         drive_file_id: '',
         download_uri: dlUrl,
@@ -583,14 +648,13 @@ const __extractMessageAttachments = (el, scope) => {
       });
     }
 
-    const linkNodes = Array.from(
-      root.querySelectorAll(
-        'a[href*="chat_attachment"], a[href*="get_attachment_url"], a[href*="drive.google.com/"], a[href*="docs.google.com/"], [data-attachment-id]:not(img)'
-      )
+    const linkNodes = __queryAllDeep(
+      root,
+      'a[href*="chat_attachment"], a[href*="get_attachment_url"], a[href*="drive.google.com/"], a[href*="docs.google.com/"], [data-attachment-id]:not(img)'
     );
     for (const node of linkNodes) {
       if (__isIgnoredAttachmentNode(node)) continue;
-      if (node.querySelector && node.querySelector('img[src*="chat_attachment"], img[src*="get_attachment_url"]')) {
+      if (__queryAllDeep(node, 'img[src*="chat_attachment"], img[src*="get_attachment_url"], img[src*="lh3.googleusercontent.com/chat_attachment"]').length) {
         continue;
       }
       const href = node.tagName === 'A'
@@ -679,6 +743,7 @@ EXTRACT_WEB_MESSAGES_JS = (
           if (creatorAttr && idx === 0 && ln === creatorAttr) return false;
           if (!creatorAttr && idx === 0) return false;
           if (tsLabel && ln === tsLabel) return false;
+          if (attachments.length && ln === ',') return false;
           return true;
         });
         body = (bodyLines.join('\n') || (attachments.length ? '' : rawText)).trim();

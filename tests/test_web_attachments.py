@@ -459,3 +459,399 @@ def test_web_send_message_rejects_local_attachments_and_daemon_proxy_downloads(t
         assert got_bytes == blob
         assert got_ct == "image/png"
         assert got_ext == ".png"
+
+
+def test_extract_web_messages_js_handles_lh3_inline_shadow_dom_and_ignores_proxy_icons(
+    tmp_path: Path,
+) -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary unavailable")
+
+    driver = tmp_path / "dom_lh3_eval.cjs"
+    driver.write_text(
+        r"""
+const fs = require('fs');
+const fnSrc = fs.readFileSync(process.argv[2], 'utf8');
+const extractFn = eval(fnSrc);
+
+function _matchSingle(n, s) {
+  if (s === '*') return true;
+  if (s === '[role="main"]') return n.getAttribute('role') === 'main';
+  if (s === 'div[role="group"][data-id]') return n.tagName === 'DIV' && n.getAttribute('role') === 'group' && n.hasAttribute('data-id');
+  if (s === '[data-message-id]') return n.hasAttribute('data-message-id');
+  if (s === '[data-created-timestamp]') return n.hasAttribute('data-created-timestamp');
+  if (s === '[data-absolute-timestamp]') return n.hasAttribute('data-absolute-timestamp');
+  if (s === '[data-creator-name]') return n.hasAttribute('data-creator-name');
+  if (s === '[jsname="bgckF"]') return n.getAttribute('jsname') === 'bgckF';
+  if (s === 'img[src*="chat_attachment"]') return n.tagName === 'IMG' && (n.getAttribute('src') || '').includes('chat_attachment');
+  if (s === 'img[src*="lh3.googleusercontent.com"]') return n.tagName === 'IMG' && (n.getAttribute('src') || '').includes('lh3.googleusercontent.com');
+  if (s === 'img[src*="googleusercontent.com"]') return n.tagName === 'IMG' && (n.getAttribute('src') || '').includes('googleusercontent.com');
+  if (s === 'img.HQLhSc') return n.tagName === 'IMG' && (n.getAttribute('class') || '').split(/\s+/).includes('HQLhSc');
+  if (s === '[aria-label^="Image," i] img') return n.tagName === 'IMG' && /^Image,/i.test(n.closest('[aria-label]')?.getAttribute('aria-label') || '');
+  if (s === '[data-action="7"] img') return n.tagName === 'IMG' && Boolean(n.closest('[data-action="7"]'));
+  if (s === 'div.dIC9Jb') return n.tagName === 'DIV' && (n.getAttribute('class') || '').includes('dIC9Jb');
+  if (s === '[aria-label]') return n.hasAttribute('aria-label');
+  return false;
+}
+
+function _matchAny(n, sel) {
+  return sel.split(',').some(p => _matchSingle(n, p.trim()));
+}
+
+function makeNode(opts) {
+  const attrs = Object.assign({}, opts.attrs || {});
+  const node = {
+    tagName: (opts.tagName || 'DIV').toUpperCase(),
+    innerText: opts.innerText || '',
+    textContent: opts.textContent || opts.innerText || '',
+    naturalWidth: opts.naturalWidth || 0,
+    naturalHeight: opts.naturalHeight || 0,
+    currentSrc: opts.currentSrc || (attrs.src || ''),
+    children: [],
+    parentElement: null,
+    shadowRoot: null,
+    _rootHost: null,
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+    getBoundingClientRect() { return opts.rect || { width: 800, height: 600, left: 0, top: 0 }; },
+    getRootNode() { return node._rootHost ? { host: node._rootHost } : global.document; },
+    matches(sel) { return _matchAny(node, sel); },
+    closest(sel) {
+      let cur = node;
+      while (cur) {
+        const parts = sel.split(',').map(x => x.trim());
+        for (const p of parts) {
+          if (p === '[role="navigation"]' && cur.getAttribute('role') === 'navigation') return cur;
+          if (p === 'a[href]' && cur.tagName === 'A' && cur.hasAttribute('href')) return cur;
+          if (p === '[aria-label]' && cur.hasAttribute('aria-label')) return cur;
+          if (p === '[data-action="7"]' && cur.getAttribute('data-action') === '7') return cur;
+          if (p === '[data-member-id]' && cur.hasAttribute('data-member-id')) return cur;
+          if (p === '[data-hovercard-id]' && cur.hasAttribute('data-hovercard-id')) return cur;
+          if (p === 'div.dIC9Jb' && (cur.getAttribute('class') || '').includes('dIC9Jb')) return cur;
+          if (p === '[aria-label*="reaction" i]' && /reaction/i.test(cur.getAttribute('aria-label') || '')) return cur;
+          if (p === '[role="toolbar"]' && cur.getAttribute('role') === 'toolbar') return cur;
+          if (p === '[data-topic-id]' && cur.hasAttribute('data-topic-id')) return cur;
+          if (p === '[data-group-id]' && cur.hasAttribute('data-group-id')) return cur;
+          if (p === '[data-attachment-id]' && cur.hasAttribute('data-attachment-id')) return cur;
+          if (p === '[data-filename]' && cur.hasAttribute('data-filename')) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (cur) => {
+        for (const ch of cur.children) {
+          if (_matchAny(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(node);
+      return out;
+    },
+    querySelector(sel) { return node.querySelectorAll(sel)[0] || null; },
+  };
+  for (const ch of opts.children || []) {
+    ch.parentElement = node;
+    node.children.push(ch);
+  }
+  if (opts.shadowChildren) {
+    const sr = makeNode({ tagName: 'SHADOW', children: opts.shadowChildren });
+    const markHost = (cur) => {
+      for (const c of cur.children) {
+        c._rootHost = node;
+        markHost(c);
+      }
+    };
+    markHost(sr);
+    sr.host = node;
+    node.shadowRoot = sr;
+  }
+  return node;
+}
+
+// 1. Real Google Chat pasted inline screenshot (<img class="HQLhSc" src="https://lh3.googleusercontent.com/chat_attachment/...=w512" alt="image.png">)
+const inlineBtn = makeNode({
+  attrs: { role: 'button', 'data-action': '7', 'aria-label': 'Image, image.png.' },
+  children: [
+    makeNode({
+      tagName: 'img',
+      attrs: {
+        class: 'HQLhSc',
+        src: 'https://lh3.googleusercontent.com/chat_attachment/AP1Ws4JZ_HaXr_Token=w512',
+        alt: 'image.png',
+      },
+      naturalWidth: 512,
+      naturalHeight: 377,
+    }),
+  ],
+});
+const msgInline = makeNode({
+  tagName: 'div',
+  attrs: {
+    role: 'group',
+    'data-id': 'HaXr-qhdtQU',
+    'data-topic-id': 'HaXr-qhdtQU',
+    'data-creator-name': 'Johanna Zollmann (JZ)',
+    'data-created-timestamp': '1798123153890',
+  },
+  innerText: 'Johanna Zollmann (JZ)\n,\n18 min\n,\nwhat is this?? not acceptable ux\n,\n18 min\n,',
+  children: [
+    makeNode({ attrs: { jsname: 'bgckF' }, innerText: 'what is this?? not acceptable ux' }),
+    inlineBtn,
+  ],
+});
+
+// 2. Shadow DOM pasted image-only message (with comma separator lines in innerText + ignored shadow avatar)
+const shadowHost = makeNode({
+  tagName: 'gchat-media-card',
+  shadowChildren: [
+    makeNode({
+      tagName: 'div',
+      attrs: { 'aria-label': 'Image, pasted_diag.webp.' },
+      children: [
+        makeNode({
+          tagName: 'img',
+          attrs: {
+            src: 'https://lh3.googleusercontent.com/chat_attachment/SHADOW_TOKEN_99=w800-h600',
+            alt: '',
+          },
+          naturalWidth: 800,
+          naturalHeight: 600,
+        }),
+      ],
+    }),
+    makeNode({
+      attrs: { 'data-member-id': 'u9' },
+      children: [
+        makeNode({
+          tagName: 'img',
+          attrs: { src: 'https://lh3.googleusercontent.com/a-/avatar_shadow=s88' },
+          naturalWidth: 88,
+          naturalHeight: 88,
+        }),
+      ],
+    }),
+  ],
+});
+const msgShadowImgOnly = makeNode({
+  tagName: 'div',
+  attrs: {
+    role: 'group',
+    'data-id': 'MSG_SHADOW_ONLY',
+    'data-topic-id': 'T_SHAD',
+    'data-creator-name': 'Roshi',
+    'data-created-timestamp': '1798123200000',
+  },
+  innerText: 'Roshi\n,\n5 min\n,\n5 min\n,',
+  children: [
+    makeNode({ attrs: { 'data-created-timestamp': '1798123200000' }, innerText: '5 min' }),
+    shadowHost,
+  ],
+});
+
+// 3. Message with link-preview proxy icon (must NOT be treated as attachment)
+const msgLinkPreviewOnly = makeNode({
+  tagName: 'div',
+  attrs: {
+    role: 'group',
+    'data-id': 'MSG_PROXY_ONLY',
+    'data-topic-id': 'T_PROXY',
+    'data-creator-name': 'Kit',
+    'data-created-timestamp': '1798123250000',
+  },
+  innerText: 'Kit\nCheck this repo',
+  children: [
+    makeNode({ attrs: { jsname: 'bgckF' }, innerText: 'Check this repo' }),
+    makeNode({
+      tagName: 'img',
+      attrs: { src: 'https://lh3.googleusercontent.com/proxy/SOME_LINK_FAVICON=s88-w88-h88-c-k-no' },
+      naturalWidth: 88,
+      naturalHeight: 88,
+    }),
+  ],
+});
+
+const mainPane = makeNode({
+  attrs: { role: 'main', 'data-group-id': 'space/AAQArJOD54w' },
+  children: [msgInline, msgShadowImgOnly, msgLinkPreviewOnly],
+});
+global.location = { origin: 'https://chat.google.com' };
+global.document = {
+  querySelectorAll(sel) {
+    return mainPane.querySelectorAll(sel).concat(_matchAny(mainPane, sel) ? [mainPane] : []);
+  },
+};
+
+const result = extractFn({ maxCount: 20, targetSlug: 'AAQArJOD54w' });
+process.stdout.write(JSON.stringify(result));
+""",
+        encoding="utf-8",
+    )
+    js_file = tmp_path / "extract_lh3.js"
+    js_file.write_text(f"({reactions_web.EXTRACT_WEB_MESSAGES_JS})", encoding="utf-8")
+
+    proc = subprocess.run(
+        [node_bin, str(driver), str(js_file)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    extracted = json.loads(proc.stdout)
+    assert len(extracted) == 3
+
+    m0 = extracted[0]
+    assert m0["message_id"] == "HaXr-qhdtQU"
+    assert m0["text"] == "what is this?? not acceptable ux"
+    assert len(m0["attachments"]) == 1
+    att0 = m0["attachments"][0]
+    assert att0["attachment_id"] == "AP1Ws4JZ_HaXr_Token"
+    assert att0["name"] == "image.png"
+    assert att0["content_type"] == "image/png"
+    assert att0["download_uri"] == "https://lh3.googleusercontent.com/chat_attachment/AP1Ws4JZ_HaXr_Token=s0"
+    assert att0["thumbnail_uri"] == "https://lh3.googleusercontent.com/chat_attachment/AP1Ws4JZ_HaXr_Token=w512"
+    assert att0["width"] == 512 and att0["height"] == 377
+
+    m1 = extracted[1]
+    assert m1["message_id"] == "MSG_SHADOW_ONLY"
+    assert m1["text"] == ""
+    assert len(m1["attachments"]) == 1
+    att1 = m1["attachments"][0]
+    assert att1["attachment_id"] == "SHADOW_TOKEN_99"
+    assert att1["name"] == "pasted_diag.webp"
+    assert att1["content_type"] == "image/webp"
+    assert att1["download_uri"] == "https://lh3.googleusercontent.com/chat_attachment/SHADOW_TOKEN_99=s0"
+    assert att1["thumbnail_uri"] == "https://lh3.googleusercontent.com/chat_attachment/SHADOW_TOKEN_99=w800-h600"
+
+    m2 = extracted[2]
+    assert m2["message_id"] == "MSG_PROXY_ONLY"
+    assert m2["attachments"] == []
+
+
+def test_web_attachment_candidate_urls_fallback_and_short_id_extract(tmp_path: Path) -> None:
+    cands = GoogleChatClient._candidate_web_attachment_urls(
+        {
+            "download_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_A=w512",
+            "thumbnail_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_A=w512",
+        }
+    )
+    assert cands == [
+        "https://lh3.googleusercontent.com/chat_attachment/TOK_A=s0",
+        "https://lh3.googleusercontent.com/chat_attachment/TOK_A=w512",
+    ]
+
+    store, pol, chat_vault = _make_env(tmp_path)
+    prof = store.upsert_account(
+        auth.AccountProfile(alias="web_fb", mode="web", email="kit@example.com"),
+        make_default=True,
+    )
+    store.save_cookies(prof, [{"name": "SAPISID", "value": "x", "domain": ".google.com", "path": "/"}])
+    chat_vault.upsert_space(
+        prof.alias,
+        {"space_id": "spaces/AAQArJOD54w", "display_name": "TWiN"},
+        account_email=prof.email,
+    )
+    # Seed 550 older messages to ensure extract_attachment finds messages beyond limit=500 AND by short ID
+    for i in range(520):
+        chat_vault.upsert_message(
+            prof.alias,
+            {
+                "space_id": "spaces/AAQArJOD54w",
+                "message_id": f"spaces/AAQArJOD54w/messages/older_{i}",
+                "sender_name": "User",
+                "create_time_ms": 1798000000000 + i,
+                "text": f"msg {i}",
+                "attachments": [],
+            },
+        )
+    chat_vault.upsert_message(
+        prof.alias,
+        {
+            "space_id": "spaces/AAQArJOD54w",
+            "message_id": "spaces/AAQArJOD54w/messages/HaXr-qhdtQU",
+            "sender_name": "JZ",
+            "create_time_ms": 1797999999000,
+            "text": "what is this??",
+            "attachments": [
+                {
+                    "index": 0,
+                    "kind": "image",
+                    "name": "image.png",
+                    "content_name": "image.png",
+                    "content_type": "image/*",
+                    "attachment_id": "TOK_A",
+                    "download_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_A=s0",
+                    "thumbnail_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_A=w512",
+                    "source": "web_dom",
+                }
+            ],
+        },
+    )
+
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, allow_daemon_proxy=False)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x77" * 64)
+
+    def _fail_s0_then_ok(url: str, cookies: list[dict[str, Any]], **_kw: Any) -> tuple[bytes, str]:
+        if url.endswith("=s0"):
+            raise RuntimeError("HTTP 400 on =s0")
+        return png_bytes, "image/png"
+
+    with (
+        mock.patch.object(server, "store", store),
+        mock.patch.object(server, "vault", chat_vault),
+        mock.patch.object(server, "client", client),
+        mock.patch("gchat_mcp.client.download_authenticated_url", side_effect=_fail_s0_then_ok) as mock_dl,
+    ):
+        out_path = tmp_path / "jz_shot.png"
+        ext_res = server.extract_attachment(
+            message_id="HaXr-qhdtQU",
+            attachment_index=0,
+            account=prof.alias,
+            output_path=str(out_path),
+        )
+        assert ext_res["message_id"] == "spaces/AAQArJOD54w/messages/HaXr-qhdtQU"
+        assert ext_res["content_type"] == "image/png"
+        assert out_path.read_bytes() == png_bytes
+        assert mock_dl.call_count == 2
+        assert mock_dl.call_args_list[0].args[0].endswith("=s0")
+        assert mock_dl.call_args_list[1].args[0].endswith("=w512")
+
+
+def test_web_attachment_browser_fetch_fallback_when_urllib_fails(tmp_path: Path) -> None:
+    store, pol, chat_vault = _make_env(tmp_path)
+    prof = store.upsert_account(
+        auth.AccountProfile(alias="web_fetch_fb", mode="web", email="kit@example.com"),
+        make_default=True,
+    )
+    client = GoogleChatClient(store=store, policy=pol, vault=chat_vault, allow_daemon_proxy=False)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x99" * 32)
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+
+    fake_page = mock.MagicMock()
+    fake_page.evaluate.return_value = {"ok": True, "content_type": "image/png", "b64": b64}
+    fake_ctx = mock.MagicMock()
+
+    def _fake_run_web_page(_prof: Any, op: Any, **_kw: Any) -> Any:
+        return op(fake_ctx, fake_page, "twin_bridge")
+
+    with (
+        mock.patch.object(client, "_ensure_chat_loaded"),
+        mock.patch.object(client, "_collect_web_attachment_cookies", return_value=[{"name": "SAPISID", "value": "x", "domain": ".google.com"}]),
+        mock.patch.object(client, "_persist_context_cookies"),
+        mock.patch.object(client, "_run_web_page", side_effect=_fake_run_web_page),
+        mock.patch("gchat_mcp.client.download_authenticated_url", side_effect=RuntimeError("HTTP 400")),
+    ):
+        blob, ctype, ext = client.download_web_attachment(
+            {
+                "download_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_B=s0",
+                "thumbnail_uri": "https://lh3.googleusercontent.com/chat_attachment/TOK_B=w512",
+                "name": "image.png",
+            },
+            account=prof.alias,
+        )
+        assert blob == png_bytes
+        assert ctype == "image/png"
+        assert ext == ".png"
+        fake_page.evaluate.assert_called_once()

@@ -817,10 +817,10 @@ def extract_attachment(
             play_index=play_index,
             output_path=output_path,
         )
-    matches = vault.search_messages(query="", account=account, limit=500)
-    target_msg = next((m for m in matches if m["message_id"] == message_id), None)
+    target_msg = vault.get_message(message_id, account=account)
     if target_msg is None:
         raise LookupError(f"Message {message_id!r} not found (or blocked by privacy ignore policy).")
+    message_id = target_msg["message_id"]
     atts = target_msg.get("attachments") or []
     if not atts:
         prof = store.get_account(target_msg["account"])
@@ -843,7 +843,7 @@ def extract_attachment(
     if not local_src or not local_src.exists():
         rname = att.get("resource_name")
         dl_url = str(att.get("download_uri") or att.get("thumbnail_uri") or "").strip()
-        file_name = att.get("content_name") or att.get("name") or "attachment.bin"
+        file_name = str(att.get("content_name") or att.get("name") or "attachment.bin").strip().rstrip(".")
         content_type = att.get("content_type") or "application/octet-stream"
         if rname:
             blob = client.download_media_bytes(rname, account=target_msg["account"])
@@ -898,7 +898,7 @@ def extract_attachment(
         "sha256": rec["sha256"] if rec else "",
         "size_bytes": final_path.stat().st_size,
         "file_name": att.get("content_name") or att.get("name") or final_path.name,
-        "content_type": att.get("content_type") or "",
+        "content_type": (rec.get("content_type") if rec else "") or att.get("content_type") or "",
     }
 
 

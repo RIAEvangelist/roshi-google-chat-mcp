@@ -1374,7 +1374,13 @@ def download_authenticated_url(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(jar),
     )
-    req = urllib.request.Request(target, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(
+        target,
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "Referer": "https://chat.google.com/",
+        },
+    )
     with opener.open(req, timeout=timeout) as resp:
         data = resp.read()
         ct = str(resp.headers.get("Content-Type") or default_content_type).split(";")[0].strip().lower()

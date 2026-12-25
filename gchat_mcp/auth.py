@@ -1955,11 +1955,50 @@ def oauth_login_loopback(
     done = threading.Event()
 
     class _CallbackHandler(http.server.BaseHTTPRequestHandler):
+        def send_response(self, code: int, message: str | None = None) -> None:
+            self._rsh_nosniff_sent = False
+            super().send_response(code, message)
+
+        def send_header(self, keyword: str, value: str) -> None:
+            if str(keyword or "").strip().lower() == "x-content-type-options":
+                self._rsh_nosniff_sent = True
+            super().send_header(keyword, value)
+
+        def end_headers(self) -> None:
+            if not getattr(self, "_rsh_nosniff_sent", False):
+                self._rsh_nosniff_sent = True
+                self.send_header("X-Content-Type-Options", "nosniff")
+            super().end_headers()
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            from .lan_share import enforce_handler_http_security
+
+            path = urllib.parse.urlsplit(self.path).path
+            enforce_handler_http_security(
+                self,
+                "OPTIONS",
+                path,
+                local_hostname="roshi.gchat.local",
+                allow_trusted_web_origins=False,
+            )
+
         def do_GET(self) -> None:  # noqa: N802
+            from .lan_share import enforce_handler_http_security
+
             parsed = urllib.parse.urlsplit(self.path)
+            if not enforce_handler_http_security(
+                self,
+                "GET",
+                parsed.path,
+                local_hostname="roshi.gchat.local",
+                allow_trusted_web_origins=False,
+            ):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("state", [""])[0] != state_token:
                 self.send_response(400)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(b"Invalid OAuth state parameter.")
                 return
@@ -1969,6 +2008,7 @@ def oauth_login_loopback(
                 result["code"] = qs["code"][0]
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(
                 b"<html><body style='font-family:sans-serif;background:#060a12;color:#f3f6fb;padding:40px;'>"

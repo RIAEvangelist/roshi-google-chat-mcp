@@ -18,7 +18,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
+import re
+import urllib.parse
+from collections.abc import Iterable, Mapping
 from http.cookies import SimpleCookie
 from typing import Any
 
@@ -1088,20 +1092,577 @@ def _detect_lan_ipv4s() -> list[str]:
     return found
 
 
+TRUSTED_TWIN_WEB_DOMAINS: tuple[str, ...] = (
+    "bosslibraries.com",
+    "precrisis.ai",
+    "thewizardnexus.com",
+)
+
+_HOST_ONLY_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/hosting",
+        "/api/v1/hosting/share",
+        "/api/v1/settings",
+    }
+)
+
+_HOST_ONLY_PREFIXES: tuple[str, ...] = (
+    "/api/v1/app/",
+    "/api/v1/twin-bridge/",
+    "/api/v1/keisaku/",
+    "/api/v1/certs/",
+    "/api/v1/tls/",
+    "/api/v1/allowlist/",
+    "/api/v1/daemon/",
+    "/api/v1/browser/",
+    "/api/v1/hf/",
+    "/auth/hf/",
+)
+
+_EXT_ORIGIN_RE = re.compile(r"^(chrome|moz)-extension://[a-zA-Z0-9._-]{4,128}$")
+_SAFE_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+
+
+def _normalize_url_path(path: str) -> str:
+    raw = str(path or "/").split("?", 1)[0].strip() or "/"
+    clean = re.sub(r"/+", "/", raw)
+    if len(clean) > 1:
+        clean = clean.rstrip("/")
+    return clean or "/"
+
+
+def _is_rfc1918_ipv4(host: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(str(host or "").strip())
+    except ValueError:
+        return False
+    return ip_obj.version == 4 and ip_obj.is_private and not ip_obj.is_loopback and not ip_obj.is_link_local
+
+
+def _is_host_only_path(path: str) -> bool:
+    clean = _normalize_url_path(path)
+    if clean in _HOST_ONLY_EXACT_PATHS:
+        return True
+    return any(clean == pref.rstrip("/") or clean.startswith(pref) for pref in _HOST_ONLY_PREFIXES)
+
+
+def parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
+    """Parse and validate an HTTP `Host` header into `(lowercase_host, port | None)`."""
+    raw = str(raw_host or "").strip()
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "@", "/", "\\", "?", "#", ",")):
+        return None
+    if ".." in raw:
+        return None
+
+    port: int | None = None
+    if raw.startswith("["):
+        end_idx = raw.find("]")
+        if end_idx <= 1:
+            return None
+        inner = raw[1:end_idx]
+        rest = raw[end_idx + 1 :]
+        try:
+            ip_obj = ipaddress.ip_address(inner)
+            if ip_obj.version != 6:
+                return None
+            host_part = ip_obj.compressed.lower()
+        except ValueError:
+            return None
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            p_str = rest[1:]
+            if not p_str.isdigit():
+                return None
+            port = int(p_str)
+            if port < 1 or port > 65535:
+                return None
+        return (host_part, port)
+
+    if ":" in raw:
+        if raw.count(":") > 1:
+            try:
+                ip_obj = ipaddress.ip_address(raw)
+                if ip_obj.version == 6:
+                    return (ip_obj.compressed.lower(), None)
+            except ValueError:
+                return None
+            return None
+        host_part, p_str = raw.split(":", 1)
+        if not p_str.isdigit():
+            return None
+        port = int(p_str)
+        if port < 1 or port > 65535:
+            return None
+    else:
+        host_part = raw
+
+    host_part = host_part.lower().rstrip(".")
+    if not host_part:
+        return None
+    try:
+        ip_obj = ipaddress.ip_address(host_part)
+        return (ip_obj.compressed.lower(), port)
+    except ValueError:
+        pass
+    if not _SAFE_DNS_LABEL_RE.match(host_part):
+        return None
+    return (host_part, port)
+
+
+def is_loopback_hostname(hostname: str) -> bool:
+    """Return True if *hostname* resolves purely to local loopback (`127.0.0.1`, `localhost`, `::1`, `*.localhost`)."""
+    h = str(hostname or "").strip().lower().rstrip(".")
+    if h in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if h.endswith(".localhost") and bool(_SAFE_DNS_LABEL_RE.match(h)):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def is_trusted_twin_web_origin(origin: str) -> bool:
+    """Return True iff *origin* is an exact `https://` origin for trusted TWiN domains or their subdomains."""
+    raw = str(origin or "").strip()
+    if not raw or raw.lower() == "null":
+        return False
+    if any(ch in raw for ch in (" ", "\t", "\r", "\n", "@", "\\")):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return False
+    if (parsed.scheme or "").lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path != "" or parsed.query != "" or parsed.fragment != "":
+        return False
+    if port is not None and port != 443:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host.endswith(".") or ".." in host or not _SAFE_DNS_LABEL_RE.match(host):
+        return False
+    return any(host == dom or host.endswith(f".{dom}") for dom in TRUSTED_TWIN_WEB_DOMAINS)
+
+
+def _matches_local_service_hostname(
+    hostname: str,
+    *,
+    local_hostname: str = "",
+    mdns_hostname: str = "",
+    registered_hosts: Iterable[str] = (),
+) -> bool:
+    h = str(hostname or "").strip().lower().rstrip(".")
+    if not h:
+        return False
+    allowed: set[str] = set()
+    lh = str(local_hostname or "").strip().lower().rstrip(".")
+    if lh:
+        allowed.add(lh)
+        if lh.endswith(".local"):
+            allowed.add(f"{lh[:-6]}.localhost")
+        detected_mdns = detect_mdns_hostname(lh).strip().lower().rstrip(".")
+        if detected_mdns:
+            allowed.add(detected_mdns)
+            if detected_mdns.endswith(".local"):
+                allowed.add(f"{detected_mdns[:-6]}.localhost")
+    mh = str(mdns_hostname or "").strip().lower().rstrip(".")
+    if mh:
+        allowed.add(mh)
+        if mh.endswith(".local"):
+            allowed.add(f"{mh[:-6]}.localhost")
+    for item in registered_hosts or ():
+        item_clean = str(item or "").strip().lower().rstrip(".")
+        if item_clean:
+            allowed.add(item_clean)
+            if item_clean.endswith(".local"):
+                allowed.add(f"{item_clean[:-6]}.localhost")
+    if h in allowed:
+        return True
+    if lh and h.endswith(f".{lh}"):
+        return True
+    if lh and lh.endswith(".local") and h.endswith(f".{lh[:-6]}.localhost"):
+        return True
+    return False
+
+
+def is_allowed_host_header(
+    host_header: str,
+    *,
+    local_hostname: str = "",
+    mdns_hostname: str = "",
+    registered_hosts: Iterable[str] = (),
+    intranet_enabled: bool = False,
+    lan_ips: Iterable[str] = (),
+) -> bool:
+    """Validate `Host` header against loopback, registered `.local`/`.localhost`, and enabled LAN IPs (anti-DNS-rebinding)."""
+    parsed = parse_host_header(host_header)
+    if parsed is None:
+        return False
+    host, _port = parsed
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass
+    clean_registered = {
+        str(item or "").strip().lower().rstrip(".")
+        for item in (registered_hosts or ())
+        if str(item or "").strip()
+    }
+    if host in clean_registered:
+        return True
+    if host.endswith((".local", ".localhost")):
+        return _matches_local_service_hostname(
+            host,
+            local_hostname=local_hostname,
+            mdns_hostname=mdns_hostname,
+            registered_hosts=registered_hosts,
+        )
+    if intranet_enabled:
+        clean_ips = {str(ip or "").strip().lower() for ip in (lan_ips or ()) if ip}
+        if host in clean_ips or _is_rfc1918_ipv4(host):
+            return True
+    return False
+
+
+def is_allowed_request_origin(
+    origin: str,
+    *,
+    path: str = "",
+    local_hostname: str = "",
+    mdns_hostname: str = "",
+    registered_hosts: Iterable[str] = (),
+    intranet_enabled: bool = False,
+    lan_ips: Iterable[str] = (),
+    allow_trusted_web_origins: bool = True,
+    allow_extension_origins_on_twin_bridge: bool = False,
+) -> bool:
+    """Return True if *origin* is allowlisted for the target *path* and hosting mode."""
+    raw = str(origin or "").strip()
+    if not raw or raw.lower() == "null":
+        return False
+    if any(ch in raw for ch in (" ", "\t", "\r", "\n", "@", "\\")):
+        return False
+    norm_path = _normalize_url_path(path)
+    if _EXT_ORIGIN_RE.match(raw):
+        return bool(
+            allow_extension_origins_on_twin_bridge
+            and (norm_path == "/api/v1/twin-bridge" or norm_path.startswith("/api/v1/twin-bridge/"))
+        )
+    if is_trusted_twin_web_origin(raw):
+        if not allow_trusted_web_origins or _is_host_only_path(path):
+            return False
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        _ = parsed.port
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path != "" or parsed.query != "" or parsed.fragment != "":
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    return is_allowed_host_header(
+        host,
+        local_hostname=local_hostname,
+        mdns_hostname=mdns_hostname,
+        registered_hosts=registered_hosts,
+        intranet_enabled=intranet_enabled,
+        lan_ips=lan_ips,
+    )
+
+
+def _extract_referer_origin(referer: str) -> str | None:
+    raw = str(referer or "").strip()
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "\\")):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        _ = parsed.port
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if not parsed.netloc or not parsed.hostname:
+        return None
+    return f"{scheme}://{parsed.netloc}"
+
+
+def evaluate_http_security(
+    method: str,
+    path: str,
+    headers: Mapping[str, Any],
+    *,
+    client_ip: str = "127.0.0.1",  # noqa: ARG001
+    local_hostname: str = "",
+    mdns_hostname: str = "",
+    registered_hosts: Iterable[str] = (),
+    intranet_enabled: bool = False,
+    lan_ips: Iterable[str] = (),
+    allow_trusted_web_origins: bool = True,
+    allow_extension_origins_on_twin_bridge: bool = False,
+    allow_non_json_paths: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Evaluate Host DNS-rebinding guard (421), Sec-Fetch-Site/Origin/Referer CSRF lockdown (403), Content-Type CSRF (415), and CORS/PNA preflights."""
+    m_upper = str(method or "GET").strip().upper()
+    clean_path = str(path or "/").split("?", 1)[0] or "/"
+    norm_path = _normalize_url_path(clean_path)
+    clean_non_json_paths = {_normalize_url_path(p) for p in (allow_non_json_paths or ()) if p}
+
+    def _get_hdr(name: str) -> str:
+        try:
+            return str(headers.get(name) or "").strip()
+        except Exception:
+            return ""
+
+    def _blocked(status: int, message: str) -> dict[str, Any]:
+        return {
+            "allowed": False,
+            "handled": True,
+            "status": status,
+            "error": message,
+            "cors_origin": None,
+            "preflight_headers": {},
+        }
+
+    host_hdr = _get_hdr("Host")
+    if not is_allowed_host_header(
+        host_hdr,
+        local_hostname=local_hostname,
+        mdns_hostname=mdns_hostname,
+        registered_hosts=registered_hosts,
+        intranet_enabled=intranet_enabled,
+        lan_ips=lan_ips,
+    ):
+        return _blocked(421, "Misdirected Request: untrusted Host header (DNS rebinding protection).")
+
+    origin = _get_hdr("Origin")
+    referer = _get_hdr("Referer")
+    sec_fetch_site = _get_hdr("Sec-Fetch-Site").lower()
+    sec_fetch_mode = _get_hdr("Sec-Fetch-Mode").lower()
+    origin_allowed = (
+        is_allowed_request_origin(
+            origin,
+            path=clean_path,
+            local_hostname=local_hostname,
+            mdns_hostname=mdns_hostname,
+            registered_hosts=registered_hosts,
+            intranet_enabled=intranet_enabled,
+            lan_ips=lan_ips,
+            allow_trusted_web_origins=allow_trusted_web_origins,
+            allow_extension_origins_on_twin_bridge=allow_extension_origins_on_twin_bridge,
+        )
+        if origin
+        else False
+    )
+
+    if m_upper == "OPTIONS":
+        if origin:
+            if not origin_allowed:
+                return _blocked(403, "Forbidden: CORS/PNA origin is not allowlisted.")
+            preflight = {
+                "Access-Control-Allow-Origin": origin,
+                "Vary": "Origin",
+                "Access-Control-Allow-Private-Network": "true",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Roshi-Token",
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Max-Age": "300",
+            }
+            return {
+                "allowed": True,
+                "handled": True,
+                "status": 204,
+                "error": "",
+                "cors_origin": origin,
+                "preflight_headers": preflight,
+            }
+        if _get_hdr("Access-Control-Request-Private-Network").lower() == "true":
+            return _blocked(403, "Forbidden: Private Network Access preflight requires an allowlisted Origin.")
+        return {
+            "allowed": True,
+            "handled": True,
+            "status": 405,
+            "error": "",
+            "cors_origin": None,
+            "preflight_headers": {},
+        }
+
+    is_mutation = m_upper in ("POST", "PUT", "PATCH", "DELETE")
+    is_api_or_sensitive = clean_path.startswith("/api/") or _is_host_only_path(clean_path)
+
+    if origin and not origin_allowed:
+        return _blocked(403, "Forbidden: untrusted Origin header.")
+
+    if not origin and referer and (is_mutation or is_api_or_sensitive):
+        ref_origin = _extract_referer_origin(referer)
+        if not ref_origin or not is_allowed_request_origin(
+            ref_origin,
+            path=clean_path,
+            local_hostname=local_hostname,
+            mdns_hostname=mdns_hostname,
+            registered_hosts=registered_hosts,
+            intranet_enabled=intranet_enabled,
+            lan_ips=lan_ips,
+            allow_trusted_web_origins=allow_trusted_web_origins,
+            allow_extension_origins_on_twin_bridge=allow_extension_origins_on_twin_bridge,
+        ):
+            return _blocked(403, "Forbidden: untrusted Referer header.")
+
+    if sec_fetch_site == "cross-site" and not (origin and origin_allowed):
+        is_safe_top_level_nav = (
+            m_upper in ("GET", "HEAD")
+            and sec_fetch_mode == "navigate"
+            and not is_api_or_sensitive
+            and not is_mutation
+        )
+        if not is_safe_top_level_nav:
+            return _blocked(403, "Forbidden: cross-site request blocked.")
+
+    if m_upper in ("POST", "PUT", "PATCH"):
+        raw_ct = _get_hdr("Content-Type").split(";", 1)[0].strip().lower()
+        raw_len = _get_hdr("Content-Length")
+        try:
+            content_len = int(raw_len) if raw_len else 0
+        except ValueError:
+            return _blocked(400, "Invalid Content-Length header.")
+        if content_len < 0:
+            return _blocked(400, "Invalid negative Content-Length header.")
+        has_body = content_len > 0 or ("chunked" in _get_hdr("Transfer-Encoding").lower())
+        is_non_json_allowed = norm_path in clean_non_json_paths and (
+            raw_ct.startswith("audio/") or raw_ct == "application/octet-stream"
+        )
+        if raw_ct and raw_ct != "application/json" and not is_non_json_allowed:
+            return _blocked(415, "Unsupported Media Type: JSON mutation endpoints require Content-Type: application/json.")
+        if not raw_ct and has_body:
+            return _blocked(415, "Unsupported Media Type: request body requires Content-Type: application/json.")
+
+    return {
+        "allowed": True,
+        "handled": False,
+        "status": 200,
+        "error": "",
+        "cors_origin": origin if (origin and origin_allowed) else None,
+        "preflight_headers": {},
+    }
+
+
+def write_security_response(
+    handler: Any,
+    sec: Mapping[str, Any],
+    *,
+    method: str = "GET",
+) -> bool:
+    """Apply `evaluate_http_security` result to a `BaseHTTPRequestHandler`; returns True if allowed to proceed."""
+    handler._rsh_cors_origin = None
+    handler._rsh_cors_injected = False
+    if not sec["allowed"]:
+        status = int(sec["status"])
+        if str(method or "").strip().upper() == "HEAD":
+            handler._rsh_cors_injected = True
+            handler.send_response(status)
+            handler.send_header("Content-Length", "0")
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("X-Content-Type-Options", "nosniff")
+            handler.end_headers()
+        else:
+            raw = json.dumps({"error": sec["error"]}).encode("utf-8")
+            handler.send_response(status)
+            handler.send_header("Content-Type", "application/json; charset=utf-8")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("X-Content-Type-Options", "nosniff")
+            handler.end_headers()
+            if raw:
+                handler.wfile.write(raw)
+        return False
+    if sec["handled"]:
+        handler._rsh_cors_injected = True
+        status = int(sec["status"])
+        handler.send_response(status)
+        if status == 204:
+            for hk, hv in dict(sec["preflight_headers"]).items():
+                handler.send_header(hk, hv)
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return False
+    handler._rsh_cors_origin = sec["cors_origin"]
+    return True
+
+
+def enforce_handler_http_security(
+    handler: Any,
+    method: str,
+    path: str,
+    *,
+    local_hostname: str,
+    mdns_hostname: str = "",
+    registered_hosts: Iterable[str] = (),
+    intranet_enabled: bool = False,
+    lan_ips: Iterable[str] = (),
+    allow_trusted_web_origins: bool = True,
+    allow_extension_origins_on_twin_bridge: bool = False,
+    allow_non_json_paths: Iterable[str] = (),
+) -> bool:
+    """Enforce `evaluate_http_security` directly on a native handler unless already checked by `LanShareWrappedHandler`."""
+    if getattr(handler, "_rsh_security_checked", False):
+        return True
+    client_ip = (
+        str(handler.client_address[0] or "127.0.0.1")
+        if getattr(handler, "client_address", None)
+        else "127.0.0.1"
+    )
+    sec = evaluate_http_security(
+        method,
+        path,
+        handler.headers,
+        client_ip=client_ip,
+        local_hostname=local_hostname,
+        mdns_hostname=mdns_hostname,
+        registered_hosts=registered_hosts,
+        intranet_enabled=intranet_enabled,
+        lan_ips=lan_ips,
+        allow_trusted_web_origins=allow_trusted_web_origins,
+        allow_extension_origins_on_twin_bridge=allow_extension_origins_on_twin_bridge,
+        allow_non_json_paths=allow_non_json_paths,
+    )
+    return write_security_response(handler, sec, method=method)
+
+
 def wrap_handler_with_lan_share(
     handler_cls: type,
     *,
     service_name: str,
     local_hostname: str,
     get_state_fn: Any,
+    allow_trusted_web_origins: bool = True,
+    allow_extension_origins_on_twin_bridge: bool = False,
+    allow_non_json_paths: Iterable[str] = (),
 ) -> type:
-    """Wrap any stdlib `BaseHTTPRequestHandler` subclass with universal offline QR + HttpOnly cookie LAN sharing.
+    """Wrap any stdlib `BaseHTTPRequestHandler` subclass with universal offline QR, HttpOnly cookie LAN sharing, and HTTP security guards.
 
     `get_state_fn(handler)` must return a dict:
       {"intranet_enabled": bool, "require_auth": bool, "bearer_token": str, "port": int, "lan_ips": list[str] (optional)}
     """
     import io
-    import urllib.parse
 
     class LanShareWrappedHandler(handler_cls):  # type: ignore[valid-type, misc]
         def _rsh_state(self) -> dict[str, Any]:
@@ -1135,17 +1696,25 @@ def wrap_handler_with_lan_share(
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if body:
+                self.wfile.write(body)
 
         def _rsh_send_json(self, obj: Any, status: int = 200, extra_headers: dict[str, str] | None = None) -> None:
             self._rsh_send_raw(status, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8", extra_headers)
 
         def _rsh_hydrate_cookie_auth(self, st: dict[str, Any]) -> None:
-            """If request carries a valid `roshi_lan_session` cookie, hydrate Authorization Bearer header for downstream checks."""
+            """If request carries a valid `roshi_lan_session` cookie or `X-Roshi-Token`, hydrate Authorization Bearer header."""
             tok = str(st.get("bearer_token") or "").strip()
             if not tok:
                 return
             if self.headers.get("Authorization"):
+                return
+            x_tok = str(self.headers.get("X-Roshi-Token") or "").strip()
+            if x_tok and hmac.compare_digest(x_tok, tok):
+                try:
+                    self.headers["Authorization"] = f"Bearer {tok}"
+                except Exception:
+                    pass
                 return
             if verify_session_cookie_header(self.headers.get("Cookie", ""), tok):
                 try:
@@ -1153,136 +1722,253 @@ def wrap_handler_with_lan_share(
                 except Exception:
                     pass
 
+        def send_response(self, code: int, message: str | None = None) -> None:
+            self._rsh_nosniff_sent = False
+            super().send_response(code, message)
+
+        def send_header(self, keyword: str, value: str) -> None:
+            if str(keyword or "").strip().lower() == "x-content-type-options":
+                self._rsh_nosniff_sent = True
+            super().send_header(keyword, value)
+
+        def end_headers(self) -> None:
+            if not getattr(self, "_rsh_capturing_html", False):
+                if not getattr(self, "_rsh_nosniff_sent", False):
+                    self._rsh_nosniff_sent = True
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                if (
+                    not getattr(self, "_rsh_cors_injected", False)
+                    and getattr(self, "_rsh_cors_origin", None)
+                ):
+                    self._rsh_cors_injected = True
+                    self.send_header("Access-Control-Allow-Origin", str(self._rsh_cors_origin))
+                    self.send_header("Vary", "Origin")
+                    self.send_header("Access-Control-Allow-Credentials", "true")
+            super().end_headers()
+
+        def _rsh_enforce_security(self, method: str, path: str, st: dict[str, Any]) -> bool:
+            self._rsh_security_checked = False
+            client_ip = (
+                str(self.client_address[0] or "127.0.0.1")
+                if getattr(self, "client_address", None)
+                else "127.0.0.1"
+            )
+            sec = evaluate_http_security(
+                method,
+                path,
+                self.headers,
+                client_ip=client_ip,
+                local_hostname=local_hostname,
+                mdns_hostname=str(st.get("mdns_hostname") or ""),
+                registered_hosts=list(st.get("registered_hosts") or ()),
+                intranet_enabled=bool(st.get("intranet_enabled")),
+                lan_ips=list(st.get("lan_ips") or ()),
+                allow_trusted_web_origins=allow_trusted_web_origins,
+                allow_extension_origins_on_twin_bridge=allow_extension_origins_on_twin_bridge,
+                allow_non_json_paths=allow_non_json_paths,
+            )
+            allowed = write_security_response(self, sec, method=method)
+            if allowed:
+                self._rsh_security_checked = True
+            return allowed
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path
+            st = self._rsh_state()
+            self._rsh_enforce_security("OPTIONS", path, st)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path
+            st = self._rsh_state()
+            if not self._rsh_enforce_security("HEAD", path, st):
+                return
+            try:
+                self._rsh_hydrate_cookie_auth(st)
+                if hasattr(super(), "do_HEAD"):
+                    super().do_HEAD()
+                else:
+                    self._rsh_cors_injected = True
+                    self.send_response(405)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+            finally:
+                self._rsh_security_checked = False
+
+        def do_PUT(self) -> None:  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path
+            st = self._rsh_state()
+            if not self._rsh_enforce_security("PUT", path, st):
+                return
+            try:
+                self._rsh_hydrate_cookie_auth(st)
+                if hasattr(super(), "do_PUT"):
+                    super().do_PUT()
+                else:
+                    self._rsh_send_json({"error": "Method not allowed"}, status=405)
+            finally:
+                self._rsh_security_checked = False
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path
+            st = self._rsh_state()
+            if not self._rsh_enforce_security("PATCH", path, st):
+                return
+            try:
+                self._rsh_hydrate_cookie_auth(st)
+                if hasattr(super(), "do_PATCH"):
+                    super().do_PATCH()
+                else:
+                    self._rsh_send_json({"error": "Method not allowed"}, status=405)
+            finally:
+                self._rsh_security_checked = False
+
         def do_DELETE(self) -> None:  # noqa: N802
             path = urllib.parse.urlparse(self.path).path
-            if path == "/api/v1/hosting/session":
-                self._rsh_send_json(
-                    {"status": "signed_out"},
-                    extra_headers={"Set-Cookie": build_clear_session_cookie_header()},
-                )
-                return
             st = self._rsh_state()
-            self._rsh_hydrate_cookie_auth(st)
-            if hasattr(super(), "do_DELETE"):
-                super().do_DELETE()
-            else:
-                self._rsh_send_json({"error": "Method not allowed"}, status=405)
+            if not self._rsh_enforce_security("DELETE", path, st):
+                return
+            try:
+                if path == "/api/v1/hosting/session":
+                    self._rsh_send_json(
+                        {"status": "signed_out"},
+                        extra_headers={"Set-Cookie": build_clear_session_cookie_header()},
+                    )
+                    return
+                self._rsh_hydrate_cookie_auth(st)
+                if hasattr(super(), "do_DELETE"):
+                    super().do_DELETE()
+                else:
+                    self._rsh_send_json({"error": "Method not allowed"}, status=405)
+            finally:
+                self._rsh_security_checked = False
 
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlparse(self.path).path
             st = self._rsh_state()
-            if path == "/api/v1/hosting/session":
-                is_local = _is_loopback_http(self.client_address[0], self.headers)
-                if not is_local and not st.get("intranet_enabled"):
-                    self._rsh_send_json({"error": "Service is in local_only mode; LAN access is disabled."}, status=403)
-                    return
-                length = int(self.headers.get("Content-Length") or "0")
-                raw = self.rfile.read(min(length, 65536)) if length > 0 else b""
-                try:
-                    body = json.loads(raw.decode("utf-8", errors="replace")) if raw.strip() else {}
-                except Exception:
-                    body = {}
-                expected = str(st.get("bearer_token") or "").strip()
-                provided = str(body.get("token") or "").strip() if isinstance(body, dict) else ""
-                auth_hdr = str(self.headers.get("Authorization") or "").strip()
-                if not provided and auth_hdr.lower().startswith("bearer "):
-                    provided = auth_hdr[7:].strip()
-                if not expected or not provided or not hmac.compare_digest(provided, expected):
-                    self._rsh_send_json({"error": "Invalid Intranet access token."}, status=401)
-                    return
-                is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
-                self._rsh_send_json(
-                    {"status": "ok", "paired": True},
-                    extra_headers={"Set-Cookie": build_session_set_cookie_header(expected, secure=is_https)},
-                )
+            if not self._rsh_enforce_security("POST", path, st):
                 return
-            self._rsh_hydrate_cookie_auth(st)
-            super().do_POST()
+            try:
+                if path == "/api/v1/hosting/session":
+                    is_local = _is_loopback_http(self.client_address[0], self.headers)
+                    if not is_local and not st.get("intranet_enabled"):
+                        self._rsh_send_json({"error": "Service is in local_only mode; LAN access is disabled."}, status=403)
+                        return
+                    length = int(self.headers.get("Content-Length") or "0")
+                    raw = self.rfile.read(min(length, 65536)) if length > 0 else b""
+                    try:
+                        body = json.loads(raw.decode("utf-8", errors="replace")) if raw.strip() else {}
+                    except Exception:
+                        body = {}
+                    expected = str(st.get("bearer_token") or "").strip()
+                    provided = str(body.get("token") or "").strip() if isinstance(body, dict) else ""
+                    auth_hdr = str(self.headers.get("Authorization") or "").strip()
+                    if not provided and auth_hdr.lower().startswith("bearer "):
+                        provided = auth_hdr[7:].strip()
+                    if not expected or not provided or not hmac.compare_digest(provided, expected):
+                        self._rsh_send_json({"error": "Invalid Intranet access token."}, status=401)
+                        return
+                    is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+                    self._rsh_send_json(
+                        {"status": "ok", "paired": True},
+                        extra_headers={"Set-Cookie": build_session_set_cookie_header(expected, secure=is_https)},
+                    )
+                    return
+                self._rsh_hydrate_cookie_auth(st)
+                super().do_POST()
+            finally:
+                self._rsh_security_checked = False
 
         def do_GET(self) -> None:  # noqa: N802
             path = urllib.parse.urlparse(self.path).path
             st = self._rsh_state()
-            if path == "/api/v1/hosting/share":
-                if not _is_loopback_http(self.client_address[0], self.headers):
-                    self._rsh_send_json({"error": "LAN QR/share links are restricted to the host machine."}, status=403)
-                    return
-                payload = build_lan_share_payload(
-                    service_name=service_name,
-                    local_hostname=local_hostname,
-                    port=int(st.get("port") or 0),
-                    lan_ips=list(st.get("lan_ips") or []),
-                    bearer_token=str(st.get("bearer_token") or ""),
-                    intranet_enabled=bool(st.get("intranet_enabled")),
-                )
-                self._rsh_send_json(payload)
+            if not self._rsh_enforce_security("GET", path, st):
                 return
-
-            self._rsh_hydrate_cookie_auth(st)
-
-            if path in ("/", "/index.html"):
-                is_local = _is_loopback_http(self.client_address[0], self.headers)
-                if not is_local:
-                    if not st.get("intranet_enabled"):
-                        self._rsh_send_json({"error": "Service is in local_only mode; LAN access is disabled."}, status=403)
+            try:
+                if path == "/api/v1/hosting/share":
+                    if not _is_loopback_http(self.client_address[0], self.headers):
+                        self._rsh_send_json({"error": "LAN QR/share links are restricted to the host machine."}, status=403)
                         return
-                    expected = str(st.get("bearer_token") or "").strip()
-                    if st.get("require_auth", True) and expected and not verify_bearer_or_cookie(self.headers, expected):
-                        gate = render_lan_signin_gate_html(service_name, canonical_hostname=local_hostname)
-                        self._rsh_send_raw(200, gate, "text/html; charset=utf-8")
-                        return
-
-                # Buffer root HTML response cleanly so we can inject LAN_SHARE_WIDGET_SCRIPT with exact Content-Length
-                captured_status: list[tuple[int, str | None]] = []
-                captured_headers: list[tuple[str, str]] = []
-                buf = io.BytesIO()
-                orig_wfile = self.wfile
-                orig_send_response = self.send_response
-                orig_send_header = self.send_header
-                orig_end_headers = self.end_headers
-
-                def _cap_resp(code: int, message: str | None = None) -> None:
-                    captured_status.append((code, message))
-
-                def _cap_hdr(keyword: str, value: str) -> None:
-                    captured_headers.append((keyword, value))
-
-                def _cap_end() -> None:
+                    payload = build_lan_share_payload(
+                        service_name=service_name,
+                        local_hostname=local_hostname,
+                        port=int(st.get("port") or 0),
+                        lan_ips=list(st.get("lan_ips") or []),
+                        bearer_token=str(st.get("bearer_token") or ""),
+                        intranet_enabled=bool(st.get("intranet_enabled")),
+                    )
+                    self._rsh_send_json(payload)
                     return
 
-                self.wfile = buf  # type: ignore[assignment]
-                self.send_response = _cap_resp  # type: ignore[assignment]
-                self.send_header = _cap_hdr  # type: ignore[assignment]
-                self.end_headers = _cap_end  # type: ignore[assignment]
-                try:
-                    super().do_GET()
-                finally:
-                    self.wfile = orig_wfile
-                    self.send_response = orig_send_response
-                    self.send_header = orig_send_header
-                    self.end_headers = orig_end_headers
+                self._rsh_hydrate_cookie_auth(st)
 
-                raw_body = buf.getvalue()
-                code = captured_status[0][0] if captured_status else 200
-                msg = captured_status[0][1] if captured_status else None
-                ctype = ""
-                for k, v in captured_headers:
-                    if k.lower() == "content-type":
-                        ctype = v.lower()
-                        break
-                if "text/html" in ctype and b"</body>" in raw_body and b"roshi-lan-qr-widget" not in raw_body and b"hosting-share-box" not in raw_body:
-                    raw_body = raw_body.replace(b"</body>", LAN_SHARE_WIDGET_SCRIPT.encode("utf-8") + b"\n</body>", 1)
+                if path in ("/", "/index.html"):
+                    is_local = _is_loopback_http(self.client_address[0], self.headers)
+                    if not is_local:
+                        if not st.get("intranet_enabled"):
+                            self._rsh_send_json({"error": "Service is in local_only mode; LAN access is disabled."}, status=403)
+                            return
+                        expected = str(st.get("bearer_token") or "").strip()
+                        if st.get("require_auth", True) and expected and not verify_bearer_or_cookie(self.headers, expected):
+                            gate = render_lan_signin_gate_html(service_name, canonical_hostname=local_hostname)
+                            self._rsh_send_raw(200, gate, "text/html; charset=utf-8")
+                            return
 
-                orig_send_response(code, msg)
-                for k, v in captured_headers:
-                    if k.lower() == "content-length":
-                        continue
-                    orig_send_header(k, v)
-                orig_send_header("Content-Length", str(len(raw_body)))
-                orig_end_headers()
-                orig_wfile.write(raw_body)
-                return
+                    # Buffer root HTML response cleanly so we can inject LAN_SHARE_WIDGET_SCRIPT with exact Content-Length
+                    captured_status: list[tuple[int, str | None]] = []
+                    captured_headers: list[tuple[str, str]] = []
+                    buf = io.BytesIO()
+                    orig_wfile = self.wfile
+                    orig_send_response = self.send_response
+                    orig_send_header = self.send_header
+                    orig_end_headers = self.end_headers
 
-            super().do_GET()
+                    def _cap_resp(code: int, message: str | None = None) -> None:
+                        captured_status.append((code, message))
+
+                    def _cap_hdr(keyword: str, value: str) -> None:
+                        captured_headers.append((keyword, value))
+
+                    def _cap_end() -> None:
+                        return
+
+                    self._rsh_capturing_html = True
+                    self.wfile = buf  # type: ignore[assignment]
+                    self.send_response = _cap_resp  # type: ignore[assignment]
+                    self.send_header = _cap_hdr  # type: ignore[assignment]
+                    self.end_headers = _cap_end  # type: ignore[assignment]
+                    try:
+                        super().do_GET()
+                    finally:
+                        self._rsh_capturing_html = False
+                        self.wfile = orig_wfile
+                        self.send_response = orig_send_response
+                        self.send_header = orig_send_header
+                        self.end_headers = orig_end_headers
+
+                    raw_body = buf.getvalue()
+                    code = captured_status[0][0] if captured_status else 200
+                    msg = captured_status[0][1] if captured_status else None
+                    ctype = ""
+                    for k, v in captured_headers:
+                        if k.lower() == "content-type":
+                            ctype = v.lower()
+                            break
+                    if "text/html" in ctype and b"</body>" in raw_body and b"roshi-lan-qr-widget" not in raw_body and b"hosting-share-box" not in raw_body:
+                        raw_body = raw_body.replace(b"</body>", LAN_SHARE_WIDGET_SCRIPT.encode("utf-8") + b"\n</body>", 1)
+
+                    orig_send_response(code, msg)
+                    for k, v in captured_headers:
+                        if k.lower() == "content-length":
+                            continue
+                        orig_send_header(k, v)
+                    orig_send_header("Content-Length", str(len(raw_body)))
+                    orig_end_headers()
+                    orig_wfile.write(raw_body)
+                    return
+
+                super().do_GET()
+            finally:
+                self._rsh_security_checked = False
 
     LanShareWrappedHandler.__name__ = f"LanShare_{handler_cls.__name__}"
     return LanShareWrappedHandler

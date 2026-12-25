@@ -4371,6 +4371,49 @@ class HostingManager:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
+            def send_response(self, code: int, message: str | None = None) -> None:
+                self._rsh_nosniff_sent = False
+                super().send_response(code, message)
+
+            def send_header(self, keyword: str, value: str) -> None:
+                if str(keyword or "").strip().lower() == "x-content-type-options":
+                    self._rsh_nosniff_sent = True
+                super().send_header(keyword, value)
+
+            def end_headers(self) -> None:
+                if not getattr(self, "_rsh_capturing_html", False):
+                    if not getattr(self, "_rsh_nosniff_sent", False):
+                        self._rsh_nosniff_sent = True
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                    if (
+                        not getattr(self, "_rsh_cors_injected", False)
+                        and getattr(self, "_rsh_cors_origin", None)
+                    ):
+                        self._rsh_cors_injected = True
+                        self.send_header("Access-Control-Allow-Origin", str(self._rsh_cors_origin))
+                        self.send_header("Vary", "Origin")
+                        self.send_header("Access-Control-Allow-Credentials", "true")
+                super().end_headers()
+
+            def _enforce_http_security(self, method: str, path: str) -> bool:
+                from .lan_share import enforce_handler_http_security
+
+                cfg = manager.load_config()
+                return enforce_handler_http_security(
+                    self,
+                    method,
+                    path,
+                    local_hostname=LOCAL_HOSTNAME,
+                    intranet_enabled=(
+                        str(cfg.mode or "local_only") == "intranet"
+                        or cfg.bind_host in ("0.0.0.0", "::")
+                    ),
+                )
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                path = urllib.parse.urlsplit(self.path).path
+                self._enforce_http_security("OPTIONS", path)
+
             def _send_bytes(
                 self,
                 status: int,
@@ -4428,6 +4471,8 @@ class HostingManager:
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
+                if not self._enforce_http_security("GET", path):
+                    return
 
                 if path == "/api/v1/health":
                     if not self._enforce_access(require_auth_if_intranet=False):
@@ -4703,6 +4748,8 @@ class HostingManager:
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
+                if not self._enforce_http_security("POST", path):
+                    return
 
                 if path == "/api/v1/bridge/execute":
                     if not self._client_is_loopback():

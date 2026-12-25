@@ -706,6 +706,19 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
     background: #08101c; color: #e6eef8; border: 1px solid #2b3c54; margin-bottom: 12px;
   }}
   input:focus {{ outline: none; border-color: #d4a853; }}
+  input:focus-visible, button:focus-visible, a:focus-visible, [tabindex]:focus-visible {{
+    outline: 2px solid #12d9c4; outline-offset: 2px;
+  }}
+  .sr-only {{
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap; border: 0; padding: 0; margin: -1px;
+  }}
+  .skip-link {{
+    position: fixed; inset-block-start: -120px; inset-inline-start: 14px; z-index: 200;
+    padding: 9px 14px; border-radius: 8px; background: #12d9c4; color: #06101c;
+    font-weight: 700; font-size: 13px; text-decoration: none;
+  }}
+  .skip-link:focus, .skip-link:focus-visible {{ inset-block-start: 14px; }}
   button {{
     width: 100%; padding: 11px 16px; border-radius: 10px; border: none; cursor: pointer;
     background: linear-gradient(135deg, #d4a853, #e6c278); color: #08101c;
@@ -716,22 +729,35 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
 </style>
 </head>
 <body>
-  <div class="card">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <main id="main-content" tabindex="-1" class="card">
     <div class="pill">INTRANET (LAN) ACCESS</div>
     <h1>{safe_name}</h1>
     <p id="status-msg">Enter the local Intranet access token shown on the host computer (or scan the QR code from the host dashboard).</p>
     <form id="pair-form">
+      <label class="sr-only" for="tok-input">Intranet access token</label>
       <input id="tok-input" type="password" autocomplete="off" placeholder="rsh_..." required />
       <button type="submit" id="submit-btn">Sign In on This Device</button>
     </form>
-    <div class="err" id="err-box"></div>
+    <div class="err" id="err-box" role="alert" aria-live="assertive"></div>
     <div class="note">Sets a secure HttpOnly session cookie on this device — no token stays in the URL bar.{f" ({safe_host})" if safe_host else ""}</div>
     <div class="note" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">
       Want trusted HTTPS padlock &amp; Installable App (PWA)? <a id="trust-link" href="/trust" style="color:#d4a853;font-weight:600;">Install Local CA Certificate</a>
     </div>
-  </div>
+  </main>
   <script>
     (function() {{
+      function syncPairingDocumentLocale() {{
+        try {{
+          var sp = new URLSearchParams(window.location.search).get("lang");
+          var raw = sp || (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+          var loc = (typeof Intl !== "undefined" && Intl.Locale) ? new Intl.Locale(raw) : null;
+          var base = loc ? loc.language : String(raw).split("-")[0].toLowerCase();
+          document.documentElement.lang = sp ? raw : (base || "en");
+          document.documentElement.dir = ["ar", "he", "fa", "ur"].indexOf(base) >= 0 ? "rtl" : "ltr";
+        }} catch (_) {{}}
+      }}
+      syncPairingDocumentLocale();
       async function exchange(token) {{
         var err = document.getElementById("err-box");
         var msg = document.getElementById("status-msg");

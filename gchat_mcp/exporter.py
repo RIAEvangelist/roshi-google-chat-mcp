@@ -223,13 +223,24 @@ def _render_html(
 * {{ box-sizing:border-box; }}
 body {{ margin:0; font:14px/1.55 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--fg); }}
 .top {{ position:sticky; top:0; z-index:10; background:var(--card); border-bottom:1px solid var(--border); padding:14px 20px; display:flex; gap:12px; flex-wrap:wrap; align-items:center; }}
-.top h1 {{ margin:0; font-size:18px; }}
+.top > div {{ min-width:0; max-inline-size:100%; }}
+.top h1 {{ margin:0; font-size:18px; overflow-wrap:anywhere; }}
 .meta {{ color:var(--muted); font-size:13px; }}
 .controls {{ margin-left:auto; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
 input[type=search], select {{ padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); }}
 label {{ font-size:13px; color:var(--muted); display:flex; gap:6px; align-items:center; cursor:pointer; }}
 main {{ max-width:960px; margin:20px auto; padding:0 16px 40px; display:flex; flex-direction:column; gap:12px; }}
-.msg {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px 15px; }}
+.msg {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px 15px; min-width:0; max-inline-size:100%; overflow-wrap:break-word; }}
+.sr-only {{ position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; padding:0; margin:-1px; }}
+.skip-link {{ position:fixed; inset-block-start:-120px; inset-inline-start:12px; z-index:200; padding:8px 14px; border-radius:8px; background:var(--accent); color:#06101c; font-weight:700; text-decoration:none; }}
+.skip-link:focus, .skip-link:focus-visible {{ inset-block-start:12px; }}
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {{ outline:2px solid var(--accent); outline-offset:2px; }}
+@media (max-width: 640px) {{
+  .top {{ padding:12px; }}
+  .controls {{ margin-left:0; width:100%; }}
+  .controls input[type=search], .controls select {{ min-width:0; flex:1 1 140px; }}
+  .atts {{ grid-template-columns:1fr; }}
+}}
 .msg.outgoing {{ background:var(--out); }}
 .msg header {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px; font-size:12px; color:var(--muted); }}
 .sender {{ font-weight:700; color:var(--fg); }}
@@ -251,21 +262,34 @@ time {{ margin-left:auto; }}
 </style>
 </head>
 <body>
-<div class="top">
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<header class="top">
   <div>
     <h1>{title}</h1>
     <div class="meta">{len(messages)} messages &middot; {media_count} exported media &middot; {len(threads_seen)} threads &middot; {len(missing)} unavailable</div>
   </div>
   <div class="controls">
+    <label class="sr-only" for="q">Filter messages or filenames</label>
     <input id="q" type="search" placeholder="Filter messages / filenames...">
+    <label class="sr-only" for="th">Filter by thread</label>
     <select id="th"><option value="">All threads</option>{thread_opts}</select>
     <label><input id="mediaOnly" type="checkbox"> Media only</label>
   </div>
-</div>
-<main>
+</header>
+<main id="main-content" tabindex="-1">
 {"".join(cards)}
 </main>
 <script>
+(function syncExportDocumentLocale() {{
+  try {{
+    var sp = new URLSearchParams(window.location.search).get('lang');
+    var raw = sp || (navigator.languages && navigator.languages[0]) || navigator.language || 'en';
+    var loc = (typeof Intl !== 'undefined' && Intl.Locale) ? new Intl.Locale(raw) : null;
+    var base = loc ? loc.language : String(raw).split('-')[0].toLowerCase();
+    document.documentElement.lang = sp ? raw : (base || 'en');
+    document.documentElement.dir = ['ar', 'he', 'fa', 'ur'].indexOf(base) >= 0 ? 'rtl' : 'ltr';
+  }} catch (_) {{}}
+}})();
 const q = document.getElementById('q');
 const th = document.getElementById('th');
 const mo = document.getElementById('mediaOnly');

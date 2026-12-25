@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content" data-i18n="skip_to_content">Skip to main content</a>
   <header class="site-header">
     <div class="header-inner">
       <a class="site-brand" href="index.html">
@@ -17,18 +18,18 @@
         <span><strong>Roshi's Google Chat MCP</strong><small>The Buddha of Automated Communication</small></span>
       </a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="index.html" aria-current="page">Overview</a>
-        <a href="capabilities.html">Capabilities</a>
-        <a href="workflows.html">Sangha Automation</a>
-        <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">37 Tools</a>
-        <a href="cli.html">CLI &amp; Setup</a>
-        <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
+        <a href="index.html" aria-current="page" data-i18n="nav_overview">Overview</a>
+        <a href="capabilities.html" data-i18n="nav_capabilities">Capabilities</a>
+        <a href="workflows.html" data-i18n="nav_workflows">Sangha Automation</a>
+        <a href="privacy.html" data-i18n="nav_privacy">Privacy &amp; Vault</a>
+        <a href="tools.html" data-i18n="nav_tools">37 Tools</a>
+        <a href="cli.html" data-i18n="nav_cli">CLI &amp; Setup</a>
+        <a href="https://github.com/RIAEvangelist/roshi-google-chat-mcp" target="_blank" rel="noreferrer" data-i18n="nav_github">GitHub &nearr;</a>
       </nav>
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <section class="hero">
       <img class="hero-banner" src="assets/roshi-google-chat-mcp-header.png" alt="Roshi's Google Chat MCP Hero Banner — Roshi teaching monks with glowing emerald chat threads">
       <div class="hero-body">
@@ -87,17 +88,17 @@
 
     <section id="quick-install">
       <h2>Quick Install</h2>
-      <div class="tabs" role="tablist">
-        <button class="tab-btn" role="tab" aria-selected="true" data-install-tab="antigravity">Antigravity</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="hermes">Hermes / Open-Source</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="uvx">Claude / Cursor / uvx</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="codex">OpenAI Codex</button>
+      <div class="tabs" role="tablist" aria-label="Quick install clients">
+        <button class="tab-btn" id="tab-antigravity" role="tab" aria-selected="true" aria-controls="panel-antigravity" tabindex="0" data-install-tab="antigravity">Antigravity</button>
+        <button class="tab-btn" id="tab-hermes" role="tab" aria-selected="false" aria-controls="panel-hermes" tabindex="-1" data-install-tab="hermes">Hermes / Open-Source</button>
+        <button class="tab-btn" id="tab-uvx" role="tab" aria-selected="false" aria-controls="panel-uvx" tabindex="-1" data-install-tab="uvx">Claude / Cursor / uvx</button>
+        <button class="tab-btn" id="tab-codex" role="tab" aria-selected="false" aria-controls="panel-codex" tabindex="-1" data-install-tab="codex">OpenAI Codex</button>
       </div>
-      <div class="code-box" data-install-panel="antigravity">
+      <div class="code-box" id="panel-antigravity" role="tabpanel" aria-labelledby="tab-antigravity" tabindex="0" data-install-panel="antigravity">
         <button class="copy-btn" data-copy-target="#cmd-agy">Copy</button>
         <pre><code id="cmd-agy">agy plugin install RIAEvangelist/roshi-google-chat-mcp</code></pre>
       </div>
-      <div class="code-box" data-install-panel="hermes" hidden>
+      <div class="code-box" id="panel-hermes" role="tabpanel" aria-labelledby="tab-hermes" tabindex="0" data-install-panel="hermes" hidden>
         <button class="copy-btn" data-copy-target="#cmd-hermes">Copy</button>
         <pre><code id="cmd-hermes"># Hermes config.yaml (or any local open-source MCP host)
 mcp_servers:
@@ -105,7 +106,7 @@ mcp_servers:
     command: python
     args: ["bootstrap_mcp.py"]</code></pre>
       </div>
-      <div class="code-box" data-install-panel="uvx" hidden>
+      <div class="code-box" id="panel-uvx" role="tabpanel" aria-labelledby="tab-uvx" tabindex="0" data-install-panel="uvx" hidden>
         <button class="copy-btn" data-copy-target="#cmd-uvx">Copy</button>
         <pre><code id="cmd-uvx">{
   "mcpServers": {
@@ -113,7 +114,7 @@ mcp_servers:
   }
 }</code></pre>
       </div>
-      <div class="code-box" data-install-panel="codex" hidden>
+      <div class="code-box" id="panel-codex" role="tabpanel" aria-labelledby="tab-codex" tabindex="0" data-install-panel="codex" hidden>
         <button class="copy-btn" data-copy-target="#cmd-codex">Copy</button>
         <pre><code id="cmd-codex">[mcp_servers.roshi-google-chat-mcp]
 command = "uvx"

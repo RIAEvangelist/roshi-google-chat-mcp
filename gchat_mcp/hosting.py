@@ -555,23 +555,34 @@ def render_setup_html(
     }}
     .btn:hover {{ filter: brightness(1.12); transform: translateY(-1px); }}
     .btn:disabled {{ opacity: 0.55; cursor: not-allowed; transform: none; }}
-    .btn:focus-visible, input:focus-visible, select:focus-visible {{
+    .btn:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, button:focus-visible, [tabindex]:focus-visible {{
       outline: 2px solid var(--cyan); outline-offset: 2px;
     }}
+    .skip-link {{
+      position: fixed; inset-block-start: -120px; inset-inline-start: 14px; z-index: 200;
+      padding: 9px 14px; border-radius: 8px; background: var(--cyan); color: #06101c;
+      font-weight: 700; font-size: 0.86rem; text-decoration: none;
+    }}
+    .skip-link:focus, .skip-link:focus-visible {{ inset-block-start: 14px; }}
     .info-strip {{
       background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
       padding: 10px 14px; margin-bottom: 16px; display: grid; gap: 6px; font-size: 0.86rem;
     }}
     .info-row {{ display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }}
     .info-key {{ min-width: 74px; font-weight: 700; color: var(--gold); text-transform: uppercase; font-size: 0.74rem; letter-spacing: 0.06em; }}
-    .info-val {{ color: var(--muted); }}
+    .info-val {{ color: var(--muted); overflow-wrap: anywhere; }}
     .reauth-banner {{
       background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45);
       color: #fde68a; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.9rem;
     }}
     .card {{
       background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
-      padding: 20px; margin-bottom: 16px;
+      padding: 20px; margin-bottom: 16px; min-width: 0; max-inline-size: 100%; overflow-wrap: break-word;
+    }}
+    @media (max-width: 640px) {{
+      .topbar {{ flex-wrap: wrap; }}
+      .card {{ padding: 15px; }}
+      .mode-grid {{ grid-template-columns: 1fr; }}
     }}
     .card h2 {{ margin: 0 0 14px; font-size: 1.08rem; color: var(--cyan); }}
     fieldset.picker-section {{
@@ -781,6 +792,7 @@ def render_setup_html(
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#setup-main">Skip to main content</a>
   <div class="wrap">
     <header class="topbar">
       <div class="brand">
@@ -792,6 +804,8 @@ def render_setup_html(
       </div>
       <a class="btn btn-primary" id="done-btn" href="/">Done &rarr; Dashboard</a>
     </header>
+
+    <main id="setup-main" tabindex="-1">
 
     <section class="info-strip" aria-label="Setup overview">
       <div class="info-row"><span class="info-key">Portal</span><span class="info-val">Google Chat (<code>chat.google.com</code> zero-GCP Web Session &amp; Workspace REST API v1 OAuth)</span></div>
@@ -910,6 +924,7 @@ def render_setup_html(
       <h2>Connected Accounts</h2>
       <div class="acct-list" id="setup-accounts">Loading accounts...</div>
     </section>
+    </main>
   </div>
   <script>
     let browserInfo = {initial_browsers_json};
@@ -1342,6 +1357,18 @@ def render_setup_html(
       }}
     }});
 
+    function syncSetupDocumentLocale() {{
+      try {{
+        const sp = new URLSearchParams(window.location.search).get("lang");
+        const raw = sp || (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+        const loc = (typeof Intl !== "undefined" && Intl.Locale) ? new Intl.Locale(raw) : null;
+        const base = loc ? loc.language : String(raw).split("-")[0].toLowerCase();
+        document.documentElement.lang = sp ? raw : (base || "en");
+        document.documentElement.dir = ["ar", "he", "fa", "ur"].includes(base) ? "rtl" : "ltr";
+      }} catch (_) {{}}
+    }}
+
+    syncSetupDocumentLocale();
     updateBrowserHint("");
     loadAccounts();
   </script>
@@ -1402,6 +1429,19 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     }}
     a {{ color: var(--cyan); text-decoration: none; }}
     a:hover {{ text-decoration: underline; }}
+    .sr-only {{
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap; border: 0; padding: 0; margin: -1px;
+    }}
+    .skip-link {{
+      position: fixed; inset-block-start: -120px; inset-inline-start: 14px; z-index: 200;
+      padding: 9px 14px; border-radius: 8px; background: var(--cyan); color: #06101c;
+      font-weight: 700; font-size: 0.86rem; text-decoration: none;
+    }}
+    .skip-link:focus, .skip-link:focus-visible {{ inset-block-start: 14px; }}
+    a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {{
+      outline: 2px solid var(--cyan); outline-offset: 2px;
+    }}
     .wrap {{ max-width: 1040px; margin: 0 auto; padding: 28px 20px 56px; }}
     header.hero {{
       display: flex;
@@ -1453,18 +1493,21 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       border-radius: 16px;
       padding: 18px 20px;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+      min-width: 0;
+      max-inline-size: 100%;
+      overflow-wrap: break-word;
     }}
     .card h2 {{
       margin: 0 0 12px;
       font-size: 1.02rem;
       color: var(--gold);
       letter-spacing: 0.02em;
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     }}
     .metric-label {{ font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }}
     .metric-val {{ font-size: 1.65rem; font-weight: 700; color: var(--text); margin-top: 4px; }}
     .metric-note {{ font-size: 0.82rem; color: var(--muted); margin-top: 4px; }}
-    .two-col {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 20px; }}
+    .two-col {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-bottom: 20px; }}
     .btn-row {{ display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }}
     button {{
       cursor: pointer;
@@ -1499,10 +1542,20 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       border-radius: 12px;
       padding: 13px 15px;
       overflow-x: auto;
+      max-inline-size: 100%;
       font-family: var(--mono);
       font-size: 0.82rem;
       color: #cfe7ff;
       margin: 10px 0 0;
+    }}
+    @media (max-width: 640px) {{
+      .wrap {{ padding: 16px 12px 42px; }}
+      header.hero {{ padding: 16px; }}
+      .card {{ padding: 14px 15px; }}
+      .form-grid {{ grid-template-columns: 1fr; }}
+      search.chat-search-wrap {{ min-width: 0; }}
+      .chat-search-form input[type="search"] {{ min-width: 0; width: 100%; }}
+      .modal-card {{ padding: 16px; }}
     }}
     .token-box {{
       margin-top: 10px;
@@ -1869,6 +1922,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#dashboard-main">Skip to main content</a>
   <div class="wrap">
     <header class="hero">
       <div class="brand">
@@ -1880,6 +1934,8 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </div>
       <div id="exposure-pill" class="pill"><span class="dot"></span><span id="exposure-label">LOCAL ONLY</span></div>
     </header>
+
+    <main id="dashboard-main" tabindex="-1">
 
     <div id="mokugyo-loader" class="mokugyo-overlay" role="status" aria-live="polite">
       <div class="mokugyo-stage">
@@ -1893,6 +1949,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     <div id="lan-auth-banner" class="auth-banner">
       <strong>Intranet Bearer Token Required:</strong> Enter your <code>rsh_...</code> token to manage hosting from this LAN device.
       <div class="btn-row">
+        <label class="sr-only" for="lan-token-input">Intranet Bearer Token</label>
         <input id="lan-token-input" type="password" placeholder="rsh_..." autocomplete="off" />
         <button id="btn-save-lan-token" class="primary" type="button">Unlock Session</button>
       </div>
@@ -2074,6 +2131,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 # Canonical Dashboard: {canonical}
 # Streamable HTTP MCP Path: /mcp</pre>
     </section>
+    </main>
 
     <footer>
       Roshi Sanctuary Hosting · Strictly Local-Only by Default · Controlled via <a href="{sm_url}">Roshi Server Manager</a>
@@ -3321,6 +3379,18 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }}
     }});
 
+    function syncDashboardDocumentLocale() {{
+      try {{
+        const sp = new URLSearchParams(window.location.search).get("lang");
+        const raw = sp || (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+        const loc = (typeof Intl !== "undefined" && Intl.Locale) ? new Intl.Locale(raw) : null;
+        const base = loc ? loc.language : String(raw).split("-")[0].toLowerCase();
+        document.documentElement.lang = sp ? raw : (base || "en");
+        document.documentElement.dir = ["ar", "he", "fa", "ur"].includes(base) ? "rtl" : "ltr";
+      }} catch (_) {{}}
+    }}
+
+    syncDashboardDocumentLocale();
     render(currentState);
     loadAccounts({{ quiet: true }});
     loadSpaces({{ quiet: true }});
